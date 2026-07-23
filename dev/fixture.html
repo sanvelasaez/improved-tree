@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Improved Tree Fixture</title>
+  <link rel="stylesheet" href="/resources/css/improved-tree.css">
+  <script src="/resources/js/improved-tree.js"></script>
+  <style>
+    :root {
+      color-scheme: light;
+      --fixture-bg: #f4f6f8;
+      --fixture-panel: #ffffff;
+      --fixture-line: #d7dde5;
+      --fixture-text: #20262e;
+      --fixture-muted: #5d6978;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: var(--fixture-bg);
+      color: var(--fixture-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    }
+
+    .fixture-shell {
+      width: min(1180px, calc(100vw - 32px));
+      margin: 0 auto;
+      padding: 20px 0 32px;
+    }
+
+    .fixture-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .fixture-header h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: 0;
+    }
+
+    .fixture-status {
+      color: var(--fixture-muted);
+      font-size: 13px;
+      white-space: nowrap;
+    }
+
+    .fixture-panel {
+      background: var(--fixture-panel);
+      border: 1px solid var(--fixture-line);
+      border-radius: 6px;
+      margin-bottom: 18px;
+    }
+
+    .fixture-panel h2 {
+      margin: 0;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--fixture-line);
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: 0;
+    }
+
+    .fixture-panel .itree-page-controls {
+      margin-bottom: 0;
+    }
+
+    .fixture-panel .itree-page-canvas {
+      margin: 0;
+      border-width: 1px 0 0;
+    }
+
+    .fixture-note {
+      padding: 10px 16px;
+      border-top: 1px solid var(--fixture-line);
+      color: var(--fixture-muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 700px) {
+      .fixture-shell {
+        width: min(100vw - 20px, 1180px);
+        padding-top: 12px;
+      }
+
+      .fixture-header {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .fixture-status {
+        white-space: normal;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="fixture-shell">
+    <header class="fixture-header">
+      <h1>Improved Tree Fixture</h1>
+      <div id="fixture-status" class="fixture-status">Esperando datos</div>
+    </header>
+
+    <section class="fixture-panel" aria-label="Chart fixture">
+      <h2>Vista chart</h2>
+      <div class="itree-page-controls">
+        <label>
+          Ancestros
+          <select id="itree-ancestor-depth">
+            <option value="0">0</option>
+            <option value="1">1</option>
+            <option value="2" selected>2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+          </select>
+        </label>
+
+        <label>
+          Descendientes
+          <select id="itree-descendant-depth">
+            <option value="0">0</option>
+            <option value="1">1</option>
+            <option value="2" selected>2</option>
+            <option value="3">3</option>
+          </select>
+        </label>
+
+        <label>
+          <input type="checkbox" id="itree-include-spouses" checked>
+          Con conyuges
+        </label>
+
+        <label>
+          Limite
+          <input id="itree-limit" type="number" min="3" max="120" step="1" value="60">
+        </label>
+
+        <button id="itree-refresh" type="button" class="btn btn-sm btn-secondary">Actualizar</button>
+        <button id="itree-center" type="button" class="btn btn-sm btn-secondary">Centrar</button>
+      </div>
+
+      <div class="itree-page-canvas">
+        <div data-truncated class="itree-truncated-notice" style="display: none;">
+          El grafo mock fue truncado por el limite configurado.
+        </div>
+        <div data-loading class="itree-loading" style="display: none;">
+          Cargando
+        </div>
+        <svg id="itree-svg" width="100%" height="800"></svg>
+      </div>
+      <div class="fixture-note" id="fixture-url">/api/graph</div>
+    </section>
+
+    <section class="fixture-panel" aria-label="Tab fixture">
+      <h2>Vista tab con auto-init</h2>
+      <div class="itree-container" data-improved-tree data-graph-url="/api/graph?context=tab&amp;ancestor_depth=1&amp;descendant_depth=1&amp;include_spouses=1">
+        <div class="itree-toolbar">
+          <button type="button" class="btn btn-sm btn-primary itree-center-btn">Centrar</button>
+        </div>
+        <div class="itree-canvas">
+          <div data-truncated class="itree-truncated-notice" style="display: none;">
+            El grafo mock fue truncado por el limite configurado.
+          </div>
+          <div data-loading class="itree-loading" style="display: none;">
+            Cargando
+          </div>
+          <svg width="100%" height="420"></svg>
+        </div>
+      </div>
+    </section>
+
+    <section class="fixture-panel" aria-label="Ajax tab fixture">
+      <h2>Vista tab AJAX simulada</h2>
+      <div id="individual-tabs"></div>
+      <div class="fixture-note">Este bloque se inyecta despues de DOMContentLoaded, como una pestaña AJAX de webtrees.</div>
+    </section>
+  </main>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      const graphUrl = '/api/graph';
+      const svg = document.getElementById('itree-svg');
+      const ancestorDepth = document.getElementById('itree-ancestor-depth');
+      const descendantDepth = document.getElementById('itree-descendant-depth');
+      const includeSpouses = document.getElementById('itree-include-spouses');
+      const limit = document.getElementById('itree-limit');
+      const refreshBtn = document.getElementById('itree-refresh');
+      const centerBtn = document.getElementById('itree-center');
+      const status = document.getElementById('fixture-status');
+      const urlText = document.getElementById('fixture-url');
+
+      const renderer = new window.ImprovedTree.TreeRenderer(svg);
+
+      function currentUrl() {
+        const url = new URL(graphUrl, window.location.origin);
+        url.searchParams.set('context', 'chart');
+        url.searchParams.set('ancestor_depth', ancestorDepth.value);
+        url.searchParams.set('descendant_depth', descendantDepth.value);
+        url.searchParams.set('include_spouses', includeSpouses.checked ? '1' : '0');
+        url.searchParams.set('limit', limit.value);
+        return url;
+      }
+
+      function loadGraph() {
+        const url = currentUrl();
+        urlText.textContent = url.pathname + url.search;
+        renderer.loadGraph(url.toString());
+
+        fetch(url.toString())
+          .then((response) => response.json())
+          .then((graph) => {
+            status.textContent = graph.nodes.length + ' nodos, ' + graph.edges.length + ' enlaces';
+          })
+          .catch(() => {
+            status.textContent = 'Error cargando datos mock';
+          });
+      }
+
+      [ancestorDepth, descendantDepth, includeSpouses, limit].forEach((control) => {
+        control.addEventListener('change', loadGraph);
+      });
+
+      refreshBtn.addEventListener('click', loadGraph);
+      centerBtn.addEventListener('click', function () {
+        renderer.centerOnRoot();
+      });
+
+      loadGraph();
+
+      setTimeout(function () {
+        document.getElementById('individual-tabs').innerHTML = `
+          <div class="itree-container" data-improved-tree data-graph-url="/api/graph?context=tab&ancestor_depth=1&descendant_depth=1&include_spouses=1">
+            <div class="itree-toolbar">
+              <button type="button" class="btn btn-sm btn-primary itree-center-btn">Centrar</button>
+            </div>
+            <div class="itree-canvas">
+              <div data-truncated class="itree-truncated-notice" style="display: none;">
+                El grafo mock fue truncado por el limite configurado.
+              </div>
+              <div data-loading class="itree-loading" style="display: none;">
+                Cargando
+              </div>
+              <svg width="100%" height="420"></svg>
+            </div>
+          </div>
+        `;
+      }, 100);
+    });
+  </script>
+</body>
+</html>

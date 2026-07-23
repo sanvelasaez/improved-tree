@@ -1,0 +1,211 @@
+/* Improved Tree Module - SCSS */
+
+// Variables
+$node-size: 100px;
+$gen-spacing: 150px;
+$primary-color: #007bff;
+$primary-hover: #0056b3;
+$female-color: #ffcccc;
+$male-color: #ccccff;
+$border-color: #e0e0e0;
+$text-color: #333;
+
+// Container
+.itree-container {
+  width: 100%;
+  margin: 1rem 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+// Toolbar
+.itree-toolbar {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid $border-color;
+  background: #fafafa;
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+
+  button {
+    padding: 0.5rem 1rem;
+    background: $primary-color;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.9rem;
+    transition: background 0.2s;
+
+    &:hover {
+      background: $primary-hover;
+    }
+  }
+}
+
+// Canvas
+.itree-canvas {
+  width: 100%;
+  border: 1px solid $border-color;
+  overflow: auto;
+  background: #fafafa;
+  min-height: 400px;
+  position: relative;
+
+  svg {
+    display: block;
+    margin: auto;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  svg.itree-dragging {
+    cursor: grabbing;
+  }
+}
+
+// Truncated notice
+.itree-truncated-notice {
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.5rem;
+  background: #fff3cd;
+  border: 1px solid #ffe69c;
+  border-radius: 4px;
+  color: #664d03;
+  font-size: 0.85rem;
+}
+
+// Nodes
+.itree-node {
+  cursor: pointer;
+  transition: all 0.2s;
+
+  &:hover {
+    rect {
+      stroke-width: 2 !important;
+      stroke: $text-color !important;
+      filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.1));
+    }
+  }
+
+  text {
+    pointer-events: none;
+    user-select: none;
+  }
+}
+
+// Edges
+.itree-edge {
+  stroke: #999;
+  stroke-width: 1;
+  fill: none;
+}
+
+// Loading
+.itree-loading {
+  text-align: center;
+  padding: 2rem;
+  color: #666;
+
+  i {
+    margin-right: 0.5rem;
+  }
+}
+
+// Form controls
+.itree-page-controls {
+  background: white;
+  padding: 1rem;
+  border-bottom: 1px solid $border-color;
+  margin-bottom: 1rem;
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: center;
+
+  label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  input,
+  select {
+    padding: 0.5rem;
+    border: 1px solid $border-color;
+    border-radius: 4px;
+    font-size: 0.9rem;
+  }
+}
+
+.itree-page-canvas {
+  background: white;
+  margin: 0 1rem 1rem 1rem;
+  border: 1px solid $border-color;
+  min-height: 600px;
+  overflow: auto;
+}
+
+// Admin form
+.form-group {
+  margin-bottom: 1rem;
+
+  label {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+  }
+
+  input,
+  select {
+    width: 100%;
+    padding: 0.5rem;
+    border: 1px solid $border-color;
+    border-radius: 4px;
+    font-size: 1rem;
+  }
+}
+
+// Responsive
+@media (max-width: 768px) {
+  .itree-canvas {
+    min-height: 300px;
+  }
+
+  .itree-toolbar {
+    padding: 0.5rem;
+
+    button {
+      padding: 0.4rem 0.8rem;
+      font-size: 0.8rem;
+    }
+  }
+
+  .itree-page-controls {
+    flex-direction: column;
+    align-items: flex-start;
+
+    label {
+      width: 100%;
+
+      input,
+      select {
+        width: 100%;
+      }
+    }
+  }
+}
+
+// Print
+@media print {
+  .itree-toolbar,
+  .itree-page-controls {
+    display: none;
+  }
+
+  .itree-canvas,
+  .itree-page-canvas {
+    border: none;
+    background: white;
+  }
+}
