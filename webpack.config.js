@@ -2,11 +2,11 @@ const path = require('path');
 const CopyPlugin = require('copy-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 
-const DEV_OUTPUT  = path.resolve(__dirname, '../webtrees/modules_v4/improved-tree/resources');
+const DEV_OUTPUT  = path.resolve(__dirname, '../myfamilytree/modules_v4/improved-tree/resources');
 const PROD_OUTPUT = path.resolve(__dirname, 'dist/resources');
 const LOCAL_OUTPUT = path.resolve(__dirname, 'resources');
 
-const DEV_MODULE = path.resolve(__dirname, '../webtrees/modules_v4/improved-tree');
+const DEV_MODULE = path.resolve(__dirname, '../myfamilytree/modules_v4/improved-tree');
 
 module.exports = (env = {}) => {
   const isProd = process.env.NODE_ENV === 'production';

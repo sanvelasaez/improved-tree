@@ -51,6 +51,8 @@ final class ImprovedTreeModule extends AbstractModule implements
     private const ALLOWED_MODES = ['vertical'];
     private const MIN_DEPTH = 0;
     private const MAX_DEPTH = 25;
+    private const MIN_CONSANGUINITY_DEGREE = 0;
+    private const MAX_CONSANGUINITY_DEGREE = 8;
     private const MIN_MAX_NODES_GUEST_USER = 100;
     private const MAX_MAX_NODES_GUEST_USER = 2000;
     private const MIN_MAX_NODES_ADMIN = 100;
@@ -62,6 +64,7 @@ final class ImprovedTreeModule extends AbstractModule implements
         'default_descendant_depth' => '4',
         'default_include_spouses' => '1',
         'default_include_siblings' => '0',
+        'default_consanguinity_degree' => '5',
         'default_show_photos' => '1',
         'default_show_dates' => '1',
         'max_nodes_guest' => '500',
@@ -179,6 +182,12 @@ final class ImprovedTreeModule extends AbstractModule implements
             'tree'       => $tree,
             'individual' => $individual,
             'title'      => $this->chartTitle($individual),
+            'default_consanguinity_degree' => (int) $this->preference('default_consanguinity_degree'),
+            'default_ancestor_depth'       => (int) $this->preference('default_ancestor_depth'),
+            'default_descendant_depth'     => (int) $this->preference('default_descendant_depth'),
+            'default_include_spouses'      => $this->preference('default_include_spouses') === '1',
+            'default_include_siblings'     => $this->preference('default_include_siblings') === '1',
+            'default_show_photos'          => $this->preference('default_show_photos') === '1',
             'graph_url'  => route('module', [
                 'module'  => $this->name(),
                 'action'  => 'Graph',
@@ -201,25 +210,36 @@ final class ImprovedTreeModule extends AbstractModule implements
         $individual = Registry::individualFactory()->make($xref, $tree);
         $individual = Auth::checkIndividualAccess($individual, false, true);
 
-        $mode              = Validator::queryParams($request)->string('mode', $this->preference('default_mode'));
-        $ancestor_depth    = Validator::queryParams($request)->isBetween(self::MIN_DEPTH, self::MAX_DEPTH)->integer('ancestor_depth', (int) $this->preference('default_ancestor_depth'));
-        $descendant_depth  = Validator::queryParams($request)->isBetween(self::MIN_DEPTH, self::MAX_DEPTH)->integer('descendant_depth', (int) $this->preference('default_descendant_depth'));
-        $include_spouses   = Validator::queryParams($request)->boolean('include_spouses', (bool) (int) $this->preference('default_include_spouses'));
-        $include_siblings  = Validator::queryParams($request)->boolean('include_siblings', (bool) (int) $this->preference('default_include_siblings'));
-        $show_photos       = Validator::queryParams($request)->boolean('show_photos', (bool) (int) $this->preference('default_show_photos'));
-        $show_dates        = Validator::queryParams($request)->boolean('show_dates', (bool) (int) $this->preference('default_show_dates'));
-        $requested_limit   = Validator::queryParams($request)->integer('limit', $this->maxNodesForUser($user));
-        $limit             = min($requested_limit, $this->maxNodesForUser($user));
+        $mode                  = Validator::queryParams($request)->string('mode', $this->preference('default_mode'));
+        $ancestor_depth        = Validator::queryParams($request)->isBetween(self::MIN_DEPTH, self::MAX_DEPTH)->integer('ancestor_depth', (int) $this->preference('default_ancestor_depth'));
+        $descendant_depth      = Validator::queryParams($request)->isBetween(self::MIN_DEPTH, self::MAX_DEPTH)->integer('descendant_depth', (int) $this->preference('default_descendant_depth'));
+        $include_spouses       = Validator::queryParams($request)->boolean('include_spouses', (bool) (int) $this->preference('default_include_spouses'));
+        $include_siblings      = Validator::queryParams($request)->boolean('include_siblings', (bool) (int) $this->preference('default_include_siblings'));
+        $consanguinity_degree  = Validator::queryParams($request)->isBetween(self::MIN_CONSANGUINITY_DEGREE, self::MAX_CONSANGUINITY_DEGREE)->integer('consanguinity_degree', (int) $this->preference('default_consanguinity_degree'));
+        $show_photos           = Validator::queryParams($request)->boolean('show_photos', (bool) (int) $this->preference('default_show_photos'));
+        $show_dates            = Validator::queryParams($request)->boolean('show_dates', (bool) (int) $this->preference('default_show_dates'));
+        $requested_limit       = Validator::queryParams($request)->integer('limit', $this->maxNodesForUser($user));
+        $limit                 = min($requested_limit, $this->maxNodesForUser($user));
 
         $builder = new GraphBuilder();
-        $graph = $builder->buildGraph(
-            $individual,
-            $ancestor_depth,
-            $descendant_depth,
-            $include_spouses,
-            $include_siblings,
-            $limit
-        );
+
+        if ($consanguinity_degree > 0) {
+            $graph = $builder->buildGraphByDegree(
+                $individual,
+                $consanguinity_degree,
+                $include_spouses,
+                $limit
+            );
+        } else {
+            $graph = $builder->buildGraph(
+                $individual,
+                $ancestor_depth,
+                $descendant_depth,
+                $include_spouses,
+                $include_siblings,
+                $limit
+            );
+        }
 
         $presenter = new NodePresenter($tree);
         $graph = $presenter->presentGraph($graph, $show_photos, $show_dates);
@@ -247,6 +267,7 @@ final class ImprovedTreeModule extends AbstractModule implements
         $this->setPreference('default_descendant_depth', (string) $params->isBetween(self::MIN_DEPTH, self::MAX_DEPTH)->integer('default_descendant_depth', 4));
         $this->setPreference('default_include_spouses', $params->boolean('default_include_spouses', false) ? '1' : '0');
         $this->setPreference('default_include_siblings', $params->boolean('default_include_siblings', false) ? '1' : '0');
+        $this->setPreference('default_consanguinity_degree', (string) $params->isBetween(self::MIN_CONSANGUINITY_DEGREE, self::MAX_CONSANGUINITY_DEGREE)->integer('default_consanguinity_degree', 0));
         $this->setPreference('default_show_photos', $params->boolean('default_show_photos', false) ? '1' : '0');
         $this->setPreference('default_show_dates', $params->boolean('default_show_dates', false) ? '1' : '0');
         $this->setPreference('max_nodes_guest', (string) $params->isBetween(self::MIN_MAX_NODES_GUEST_USER, self::MAX_MAX_NODES_GUEST_USER)->integer('max_nodes_guest', 500));

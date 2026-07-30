@@ -17,3 +17,6 @@ dev/chrome-profile*/
 
 # Misc
 .DS_Store
+
+# Claude
+.playwright-mcp/

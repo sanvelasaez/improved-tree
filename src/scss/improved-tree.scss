@@ -75,30 +75,157 @@ $text-color: #333;
   font-size: 0.85rem;
 }
 
-// Nodes
+// Sex palette: soft tinted card + stronger accent bar
+$sex-colors: (
+  'M': (#e9f1fb, #3b6ea5),
+  'F': (#fbeaf2, #b5487a),
+  'U': (#eef1f4, #7a8896),
+);
+
+// Nodes (cards)
 .itree-node {
   cursor: pointer;
-  transition: all 0.2s;
 
-  &:hover {
-    rect {
-      stroke-width: 2 !important;
-      stroke: $text-color !important;
-      filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.1));
+  .itree-card {
+    fill: #ffffff;
+    stroke: #d5dde6;
+    stroke-width: 1;
+    transition: stroke 0.15s ease, transform 0.15s ease;
+  }
+
+  .itree-name {
+    font-size: 13px;
+    font-weight: 600;
+    fill: #1f2d3d;
+  }
+
+  .itree-dates {
+    font-size: 11px;
+    fill: #5b6b7b;
+  }
+
+  .itree-name,
+  .itree-dates,
+  .itree-implex-badge {
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .itree-photo-ring {
+    fill: none;
+    stroke: rgba(0, 0, 0, 0.12);
+    stroke-width: 1;
+  }
+
+  .itree-implex-badge {
+    font-size: 12px;
+    fill: #8a93a0;
+  }
+
+  // Sex-specific card tint + accent
+  @each $key, $pair in $sex-colors {
+    &--sex-#{$key} {
+      .itree-card {
+        fill: nth($pair, 1);
+      }
+
+      .itree-accent {
+        fill: nth($pair, 2);
+      }
     }
   }
 
-  text {
-    pointer-events: none;
-    user-select: none;
+  // Focus person
+  &--root {
+    .itree-card {
+      stroke: #e0a419;
+      stroke-width: 2.5;
+      filter: drop-shadow(0 0 6px rgba(224, 164, 25, 0.55));
+    }
+
+    .itree-name {
+      fill: #17324b;
+    }
+  }
+
+  &--limited .itree-card {
+    stroke-dasharray: 4 3;
+    opacity: 0.9;
+  }
+
+  &:hover {
+    .itree-card {
+      stroke: #17324b;
+      stroke-width: 2;
+    }
   }
 }
 
 // Edges
 .itree-edge {
-  stroke: #999;
-  stroke-width: 1;
   fill: none;
+
+  &--lineage {
+    stroke: #9fb0c3;
+    stroke-width: 1.6;
+  }
+
+  &--spouse {
+    stroke: #c97b30;
+    stroke-width: 2;
+  }
+
+  &--sibling {
+    stroke: #9fb0c3;
+    stroke-width: 1.4;
+    stroke-dasharray: 5 4;
+  }
+}
+
+// Legend
+.itree-legend {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.85rem;
+  padding: 0.4rem 0.6rem;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid $border-color;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  color: #45525f;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  pointer-events: none;
+  z-index: 2;
+
+  &__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    white-space: nowrap;
+  }
+
+  &__swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    display: inline-block;
+
+    &--M { background: #e9f1fb; border: 2px solid #3b6ea5; }
+    &--F { background: #fbeaf2; border: 2px solid #b5487a; }
+    &--root { background: #fff; border: 2px solid #e0a419; }
+  }
+
+  &__line {
+    width: 16px;
+    height: 0;
+    display: inline-block;
+
+    &--lineage { border-top: 2px solid #9fb0c3; }
+    &--spouse { border-top: 2px solid #c97b30; }
+  }
 }
 
 // Loading
@@ -144,6 +271,7 @@ $text-color: #333;
   border: 1px solid $border-color;
   min-height: 600px;
   overflow: auto;
+  position: relative;
 }
 
 // Admin form

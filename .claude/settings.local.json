@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__playwright__browser_navigate",
+      "mcp__playwright__browser_snapshot",
+      "mcp__playwright__browser_take_screenshot",
+      "mcp__playwright__browser_console_messages",
+      "mcp__playwright__browser_evaluate",
+      "Bash(echo \"EXIT: $?\")",
+      "Bash(cp ../webtrees/modules_v4/improved-tree/resources/js/improved-tree.js ../myfamilytree/modules_v4/improved-tree/resources/js/improved-tree.js)",
+      "Bash(cp ../webtrees/modules_v4/improved-tree/resources/css/improved-tree.css ../myfamilytree/modules_v4/improved-tree/resources/css/improved-tree.css)",
+      "mcp__playwright__browser_wait_for",
+      "mcp__playwright__browser_click",
+      "mcp__playwright__browser_find"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "playwright"
+  ]
+}

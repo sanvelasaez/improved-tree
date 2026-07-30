@@ -7,10 +7,13 @@ export default class TreeRenderer {
     this.svg = svgElement;
     this.config = {
       nodeSize: options.nodeSize || 100,
-      genSpacing: options.genSpacing || 150,
-      siblingSpacing: options.siblingSpacing || 120,
+      genSpacing: options.genSpacing || 170,
+      siblingSpacing: options.siblingSpacing || 190,
+      cardW: options.cardW || 168,
+      cardH: options.cardH || 84,
       ...options,
     };
+    this.svgNS = 'http://www.w3.org/2000/svg';
 
     this.scale = 1;
     this.panX = 0;
@@ -61,6 +64,7 @@ export default class TreeRenderer {
     }
 
     this.svg.innerHTML = '';
+    this.ensureDefs();
 
     // Group nodes by generation
     const nodesByGen = {};
@@ -83,6 +87,7 @@ export default class TreeRenderer {
     // Set viewBox
     this.setViewBox(nodePositions);
 
+    this.ensureLegend();
     this.showTruncatedNotice(Boolean(graph.meta && graph.meta.truncated));
   }
 
@@ -117,62 +122,208 @@ export default class TreeRenderer {
    * Draw edges between nodes
    */
   drawEdges(edges, nodePositions) {
-    const { nodeSize } = this.config;
+    const { nodeSize, cardW, cardH } = this.config;
+    const half = nodeSize / 2;
 
-    edges.forEach((edge) => {
+    // Draw parent-child edges first (below), then couple/sibling links on top.
+    const kindOrder = { SPOUSE: 2, SIBLING: 2 };
+    const sorted = [...edges].sort(
+      (a, b) => (kindOrder[a.kind] || 1) - (kindOrder[b.kind] || 1),
+    );
+
+    sorted.forEach((edge) => {
       const fromPos = nodePositions[edge.from];
       const toPos = nodePositions[edge.to];
-
       if (!fromPos || !toPos) return;
 
-      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      line.setAttribute('x1', String(fromPos.x + (nodeSize / 2)));
-      line.setAttribute('y1', String(fromPos.y + (nodeSize / 2)));
-      line.setAttribute('x2', String(toPos.x + (nodeSize / 2)));
-      line.setAttribute('y2', String(toPos.y + (nodeSize / 2)));
-      line.setAttribute('class', 'itree-edge');
+      const a = { cx: fromPos.x + half, cy: fromPos.y + half };
+      const b = { cx: toPos.x + half, cy: toPos.y + half };
+      const path = document.createElementNS(this.svgNS, 'path');
 
-      this.svg.appendChild(line);
+      if (edge.kind === 'SPOUSE' || edge.kind === 'SIBLING') {
+        // Same generation: connect the nearest vertical card edges horizontally.
+        const left = a.cx <= b.cx ? a : b;
+        const right = a.cx <= b.cx ? b : a;
+        const y = (left.cy + right.cy) / 2;
+        const x1 = left.cx + (cardW / 2);
+        const x2 = right.cx - (cardW / 2);
+        path.setAttribute('d', `M ${x1} ${left.cy} L ${x1} ${y} L ${x2} ${y} L ${x2} ${right.cy}`);
+        path.setAttribute(
+          'class',
+          edge.kind === 'SPOUSE' ? 'itree-edge itree-edge--spouse' : 'itree-edge itree-edge--sibling',
+        );
+      } else {
+        // Parent/child: orthogonal elbow from the upper card's bottom to the lower card's top.
+        const upper = a.cy <= b.cy ? a : b;
+        const lower = a.cy <= b.cy ? b : a;
+        const startY = upper.cy + (cardH / 2);
+        const endY = lower.cy - (cardH / 2);
+        const midY = (startY + endY) / 2;
+        const r = Math.min(10, Math.abs(lower.cx - upper.cx) / 2, (endY - startY) / 2);
+        path.setAttribute('d', this.elbowPath(upper.cx, startY, lower.cx, endY, midY, r));
+        path.setAttribute('class', 'itree-edge itree-edge--lineage');
+      }
+
+      this.svg.appendChild(path);
     });
+  }
+
+  /**
+   * Build an orthogonal connector (vertical → horizontal → vertical) with rounded corners.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  elbowPath(x1, y1, x2, y2, midY, r) {
+    if (Math.abs(x1 - x2) < 1) {
+      return `M ${x1} ${y1} L ${x2} ${y2}`;
+    }
+    const dir = x2 > x1 ? 1 : -1;
+    return [
+      `M ${x1} ${y1}`,
+      `L ${x1} ${midY - r}`,
+      `Q ${x1} ${midY} ${x1 + dir * r} ${midY}`,
+      `L ${x2 - dir * r} ${midY}`,
+      `Q ${x2} ${midY} ${x2} ${midY + r}`,
+      `L ${x2} ${y2}`,
+    ].join(' ');
   }
 
   /**
    * Draw nodes
    */
   drawNodes(nodes, nodePositions) {
-    const { nodeSize } = this.config;
+    const { nodeSize, cardW, cardH } = this.config;
+    const half = nodeSize / 2;
 
     nodes.forEach((node) => {
       const pos = nodePositions[node.id];
       if (!pos) return;
 
-      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-      g.setAttribute('class', 'itree-node');
+      const cx = pos.x + half;
+      const cy = pos.y + half;
+      const x = cx - (cardW / 2);
+      const y = cy - (cardH / 2);
+      const sex = this.sexKey(node);
+
+      const g = document.createElementNS(this.svgNS, 'g');
+      const classes = ['itree-node', `itree-node--sex-${sex}`];
+      if (node.isRoot) classes.push('itree-node--root');
+      if (node.isImplex) classes.push('itree-node--implex');
+      if (node.limited) classes.push('itree-node--limited');
+      g.setAttribute('class', classes.join(' '));
       g.setAttribute('data-xref', node.id);
 
-      // Draw rectangle
-      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      rect.setAttribute('x', String(pos.x));
-      rect.setAttribute('y', String(pos.y));
-      rect.setAttribute('width', String(nodeSize));
-      rect.setAttribute('height', String(nodeSize));
-      rect.setAttribute('fill', node.sex === 'F' ? '#ffcccc' : '#ccccff');
-      rect.setAttribute('stroke', '#333');
-      rect.setAttribute('stroke-width', '1');
-      rect.setAttribute('rx', '4');
+      // Accessible tooltip with the full name and lifespan.
+      const title = document.createElementNS(this.svgNS, 'title');
+      title.textContent = node.lifespan ? `${node.label} (${node.lifespan})` : node.label;
+      g.appendChild(title);
+
+      // Card background
+      const rect = document.createElementNS(this.svgNS, 'rect');
+      rect.setAttribute('class', 'itree-card');
+      rect.setAttribute('x', String(x));
+      rect.setAttribute('y', String(y));
+      rect.setAttribute('width', String(cardW));
+      rect.setAttribute('height', String(cardH));
+      rect.setAttribute('rx', '10');
+      rect.setAttribute('filter', 'url(#itree-shadow)');
       g.appendChild(rect);
 
-      // Draw text
-      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      text.setAttribute('x', String(pos.x + (nodeSize / 2)));
-      text.setAttribute('y', String(pos.y + (nodeSize / 2)));
-      text.setAttribute('text-anchor', 'middle');
-      text.setAttribute('dominant-baseline', 'middle');
-      text.setAttribute('font-size', '10');
-      text.textContent = node.label.substring(0, 20);
-      g.appendChild(text);
+      // Sex accent bar on the left edge
+      const accent = document.createElementNS(this.svgNS, 'rect');
+      accent.setAttribute('class', 'itree-accent');
+      accent.setAttribute('x', String(x));
+      accent.setAttribute('y', String(y));
+      accent.setAttribute('width', '7');
+      accent.setAttribute('height', String(cardH));
+      accent.setAttribute('rx', '3.5');
+      g.appendChild(accent);
 
-      // Add click handler
+      // Optional portrait (circular)
+      let textLeft = x + 18;
+      const textRight = x + cardW - 12;
+      if (node.thumbnail) {
+        const rPhoto = (cardH - 20) / 2;
+        const pcx = x + 16 + rPhoto;
+        const pcy = cy;
+        const clipId = `itree-clip-${node.id}`;
+        const clip = document.createElementNS(this.svgNS, 'clipPath');
+        clip.setAttribute('id', clipId);
+        const circle = document.createElementNS(this.svgNS, 'circle');
+        circle.setAttribute('cx', String(pcx));
+        circle.setAttribute('cy', String(pcy));
+        circle.setAttribute('r', String(rPhoto));
+        clip.appendChild(circle);
+        g.appendChild(clip);
+
+        const img = document.createElementNS(this.svgNS, 'image');
+        img.setAttribute('href', node.thumbnail);
+        img.setAttribute('x', String(pcx - rPhoto));
+        img.setAttribute('y', String(pcy - rPhoto));
+        img.setAttribute('width', String(rPhoto * 2));
+        img.setAttribute('height', String(rPhoto * 2));
+        img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+        img.setAttribute('clip-path', `url(#${clipId})`);
+        g.appendChild(img);
+
+        const ring = document.createElementNS(this.svgNS, 'circle');
+        ring.setAttribute('class', 'itree-photo-ring');
+        ring.setAttribute('cx', String(pcx));
+        ring.setAttribute('cy', String(pcy));
+        ring.setAttribute('r', String(rPhoto));
+        g.appendChild(ring);
+
+        textLeft = pcx + rPhoto + 10;
+      }
+
+      // Name (wrapped up to 2 lines) and lifespan
+      const avgChar = 7.1;
+      const maxChars = Math.max(6, Math.floor((textRight - textLeft) / avgChar));
+      const lines = this.wrapLabel(node.label, maxChars, 2);
+      const hasDates = Boolean(node.lifespan);
+      const tx = node.thumbnail ? textLeft : (textLeft + textRight) / 2;
+      const textAnchor = node.thumbnail ? 'start' : 'middle';
+
+      const nameLineH = 16;
+      const blockH = lines.length * nameLineH + (hasDates ? 16 : 0);
+      let ty = cy - (blockH / 2) + 12;
+
+      const name = document.createElementNS(this.svgNS, 'text');
+      name.setAttribute('class', 'itree-name');
+      name.setAttribute('x', String(tx));
+      name.setAttribute('y', String(ty));
+      name.setAttribute('text-anchor', textAnchor);
+      lines.forEach((line, i) => {
+        const tspan = document.createElementNS(this.svgNS, 'tspan');
+        tspan.setAttribute('x', String(tx));
+        if (i > 0) tspan.setAttribute('dy', String(nameLineH));
+        tspan.textContent = line;
+        name.appendChild(tspan);
+      });
+      g.appendChild(name);
+      ty += (lines.length - 1) * nameLineH;
+
+      if (hasDates) {
+        const dates = document.createElementNS(this.svgNS, 'text');
+        dates.setAttribute('class', 'itree-dates');
+        dates.setAttribute('x', String(tx));
+        dates.setAttribute('y', String(ty + 16));
+        dates.setAttribute('text-anchor', textAnchor);
+        dates.textContent = node.lifespan.replace('-', '–');
+        g.appendChild(dates);
+      }
+
+      // Implex marker (person also appears elsewhere in the tree)
+      if (node.isImplex) {
+        const badge = document.createElementNS(this.svgNS, 'text');
+        badge.setAttribute('class', 'itree-implex-badge');
+        badge.setAttribute('x', String(x + cardW - 8));
+        badge.setAttribute('y', String(y + 16));
+        badge.setAttribute('text-anchor', 'end');
+        badge.textContent = '↗';
+        badge.appendChild(this.makeTitle('También aparece en otra rama'));
+        g.appendChild(badge);
+      }
+
       g.addEventListener('click', () => {
         if (node.url) {
           window.location.href = node.url;
@@ -183,11 +334,69 @@ export default class TreeRenderer {
     });
   }
 
+  makeTitle(text) {
+    const t = document.createElementNS(this.svgNS, 'title');
+    t.textContent = text;
+    return t;
+  }
+
+  // eslint-disable-next-line class-methods-use-this
+  sexKey(node) {
+    if (node.sex === 'F') return 'F';
+    if (node.sex === 'M') return 'M';
+    return 'U';
+  }
+
+  /**
+   * Greedy word-wrap into at most `maxLines` lines of ~`maxChars`, adding an ellipsis if clipped.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  wrapLabel(label, maxChars, maxLines) {
+    const words = String(label || '').trim().split(/\s+/);
+    const lines = [];
+    let current = '';
+
+    words.forEach((word) => {
+      const candidate = current ? `${current} ${word}` : word;
+      if (candidate.length <= maxChars || !current) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    });
+    if (current) lines.push(current);
+
+    if (lines.length > maxLines) {
+      const kept = lines.slice(0, maxLines);
+      let last = kept[maxLines - 1];
+      if (last.length > maxChars - 1) last = last.slice(0, maxChars - 1);
+      kept[maxLines - 1] = `${last.trim()}…`;
+      return kept;
+    }
+
+    // Hard-truncate any single overlong line (e.g. one very long word).
+    return lines.map((line) => (line.length > maxChars ? `${line.slice(0, maxChars - 1)}…` : line));
+  }
+
+  /**
+   * Inject the SVG <defs> (drop shadow) used by cards.
+   */
+  ensureDefs() {
+    const defs = document.createElementNS(this.svgNS, 'defs');
+    defs.innerHTML = ''
+      + '<filter id="itree-shadow" x="-20%" y="-20%" width="140%" height="150%">'
+      + '<feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#0b1f33" flood-opacity="0.18"/>'
+      + '</filter>';
+    this.svg.appendChild(defs);
+  }
+
   /**
    * Set SVG viewBox
    */
   setViewBox(nodePositions) {
-    const { nodeSize } = this.config;
+    const { nodeSize, cardW, cardH } = this.config;
+    const half = nodeSize / 2;
     const positions = Object.values(nodePositions);
 
     if (positions.length === 0) {
@@ -195,12 +404,32 @@ export default class TreeRenderer {
       return;
     }
 
-    const minX = Math.min(...positions.map((p) => p.x), 0);
-    const minY = Math.min(...positions.map((p) => p.y), 0);
-    const maxX = Math.max(...positions.map((p) => p.x + nodeSize), 600);
-    const maxY = Math.max(...positions.map((p) => p.y + nodeSize), 600);
+    const margin = 28;
+    const minX = Math.min(...positions.map((p) => p.x + half - cardW / 2)) - margin;
+    const minY = Math.min(...positions.map((p) => p.y + half - cardH / 2)) - margin;
+    const maxX = Math.max(...positions.map((p) => p.x + half + cardW / 2)) + margin;
+    const maxY = Math.max(...positions.map((p) => p.y + half + cardH / 2)) + margin;
 
     this.svg.setAttribute('viewBox', `${minX} ${minY} ${maxX - minX} ${maxY - minY}`);
+    this.svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  }
+
+  /**
+   * Inject a compact HTML legend into the canvas container (once).
+   */
+  ensureLegend() {
+    const container = this.svg.parentElement;
+    if (!container || container.querySelector('.itree-legend')) return;
+
+    const legend = document.createElement('div');
+    legend.className = 'itree-legend';
+    legend.innerHTML = ''
+      + '<span class="itree-legend__item"><i class="itree-legend__swatch itree-legend__swatch--M"></i>Hombre</span>'
+      + '<span class="itree-legend__item"><i class="itree-legend__swatch itree-legend__swatch--F"></i>Mujer</span>'
+      + '<span class="itree-legend__item"><i class="itree-legend__swatch itree-legend__swatch--root"></i>Persona principal</span>'
+      + '<span class="itree-legend__item"><i class="itree-legend__line itree-legend__line--lineage"></i>Filiación</span>'
+      + '<span class="itree-legend__item"><i class="itree-legend__line itree-legend__line--spouse"></i>Pareja</span>';
+    container.appendChild(legend);
   }
 
   /**
