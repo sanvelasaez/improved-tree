@@ -86,6 +86,19 @@ use ImprovedTree\ImprovedTreeModule;
         </div>
     </div>
 
+    <h3><?= I18N::translate('Home page') ?></h3>
+
+    <div class="row mb-3">
+        <div class="col-sm-9 offset-sm-3">
+            <div class="form-check">
+                <input type="hidden" name="show_home_button" value="0">
+                <input type="checkbox" id="show_home_button" name="show_home_button" value="1" class="form-check-input" <?= $preferences['show_home_button'] === '1' ? 'checked' : '' ?>>
+                <label class="form-check-label" for="show_home_button"><?= I18N::translate('Show a “Family tree” button in the main menu') ?></label>
+            </div>
+            <div class="form-text text-muted"><?= I18N::translate('Adds a button to the main menu (shown on the home page and everywhere else) that opens the full-screen tree, rooted on the tree’s default individual.') ?></div>
+        </div>
+    </div>
+
     <h3><?= I18N::translate('Node limits') ?></h3>
     <p class="text-muted"><?= I18N::translate('The maximum number of individuals rendered in a single tree, by role. Requests for more are truncated.') ?></p>
 

@@ -1,79 +1,483 @@
 /* Improved Tree Module - SCSS */
 
-// Variables
-$node-size: 100px;
-$gen-spacing: 150px;
-$primary-color: #007bff;
-$primary-hover: #0056b3;
-$female-color: #ffcccc;
-$male-color: #ccccff;
+// ── Design tokens ───────────────────────────────────────────────
+$brass:        #d9a441;
+$brass-strong: #e8b962;
 $border-color: #e0e0e0;
-$text-color: #333;
 
-// Container
-.itree-container {
-  width: 100%;
-  margin: 1rem 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-}
+$sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+$serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif;
 
-// Toolbar
-.itree-toolbar {
-  margin-bottom: 1rem;
-  padding: 0.75rem;
-  border-bottom: 1px solid $border-color;
-  background: #fafafa;
+// ════════════════════════════════════════════════════════════════
+//  Call to action — shown in the individual tab, opens the tree
+// ════════════════════════════════════════════════════════════════
+.itree-cta {
   display: flex;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 1.25rem;
   flex-wrap: wrap;
+  margin: 1rem 0;
+  padding: 1.5rem 1.75rem;
+  font-family: $sans;
+  background:
+    linear-gradient(180deg, #fbfaf7 0%, #f6f3ec 100%);
+  border: 1px solid #e7e2d6;
+  border-left: 4px solid $brass;
+  border-radius: 14px;
+  box-shadow: 0 8px 24px rgba(31, 45, 61, 0.06);
 
-  button {
-    padding: 0.5rem 1rem;
-    background: $primary-color;
-    color: white;
-    border: none;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 0.9rem;
-    transition: background 0.2s;
+  &__glyph {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 64px;
+    color: #b8862f;
+    background: rgba(217, 164, 65, 0.14);
+    border-radius: 16px;
+  }
 
-    &:hover {
-      background: $primary-hover;
+  &__body {
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+
+  &__eyebrow {
+    display: block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: #b8862f;
+  }
+
+  &__title {
+    margin: 0.25rem 0 0;
+    font-family: $serif;
+    font-size: 1.3rem;
+    font-weight: 600;
+    line-height: 1.2;
+    color: #1f2d3d;
+  }
+
+  &__lead {
+    margin: 0.4rem 0 0;
+    max-width: 52ch;
+    font-size: 0.92rem;
+    line-height: 1.5;
+    color: #5b6b7b;
+  }
+
+  &__btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.72rem 1.25rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #201603;
+    text-decoration: none;
+    background: linear-gradient(180deg, $brass-strong 0%, $brass 100%);
+    border-radius: 999px;
+    box-shadow: 0 6px 16px rgba(217, 164, 65, 0.35);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+
+    svg {
+      transition: transform 0.15s ease;
+    }
+
+    &:hover,
+    &:focus-visible {
+      color: #201603;
+      filter: brightness(1.03);
+      box-shadow: 0 10px 22px rgba(217, 164, 65, 0.45);
+      transform: translateY(-1px);
+
+      svg {
+        transform: translateX(3px);
+      }
+    }
+  }
+
+  // Home-page block: narrow column, so stack and center.
+  &--block {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.85rem;
+
+    .itree-cta__body {
+      flex: 0 0 auto;
+    }
+
+    .itree-cta__lead {
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    .itree-cta__btn {
+      justify-content: center;
+      width: 100%;
     }
   }
 }
 
-// Canvas
-.itree-canvas {
-  width: 100%;
-  border: 1px solid $border-color;
-  overflow: auto;
-  background: #fafafa;
-  min-height: 400px;
-  position: relative;
+// ════════════════════════════════════════════════════════════════
+//  Open-tree button — injected above the individual-page tabs
+//  Self-contained brass bar so it reads as a primary action on any theme.
+// ════════════════════════════════════════════════════════════════
+.itree-open {
+  display: flex;
+  align-items: center;
+  gap: 0.95rem;
+  margin: 0.25rem 0 1.25rem;
+  padding: 0.85rem 1.1rem;
+  font-family: $sans;
+  color: #201603;
+  text-decoration: none;
+  background: linear-gradient(135deg, $brass-strong 0%, $brass 58%, #c99f37 100%);
+  border-radius: 14px;
+  box-shadow: 0 10px 24px rgba(217, 164, 65, 0.35);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
 
-  svg {
+  &:hover,
+  &:focus-visible {
+    color: #201603;
+    filter: brightness(1.03);
+    transform: translateY(-1px);
+    box-shadow: 0 14px 30px rgba(217, 164, 65, 0.45);
+
+    .itree-open__go svg {
+      transform: translateX(3px);
+    }
+  }
+
+  &__glyph {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 46px;
+    color: #6b4e12;
+    background: rgba(255, 255, 255, 0.35);
+    border-radius: 12px;
+  }
+
+  &__body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  &__title {
+    font-family: $serif;
+    font-size: 1.12rem;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  &__lead {
+    font-size: 0.85rem;
+    color: #4a3708;
+  }
+
+  &__go {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    color: #3f2f07;
+
+    svg {
+      transition: transform 0.15s ease;
+    }
+  }
+}
+
+@media (max-width: 560px) {
+  .itree-open__lead {
+    display: none;
+  }
+}
+
+// ════════════════════════════════════════════════════════════════
+//  Full-viewport tree — "lineage atlas" stage
+// ════════════════════════════════════════════════════════════════
+.itree-fs {
+  position: fixed;
+  inset: 0;
+  z-index: 1055;
+  display: flex;
+  flex-direction: column;
+  font-family: $sans;
+  color: #eef2f6;
+  background:
+    radial-gradient(1200px 700px at 78% -10%, rgba(217, 164, 65, 0.10), transparent 60%),
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.05) 1px, transparent 0) 0 0 / 26px 26px,
+    linear-gradient(160deg, #0f141b 0%, #161d28 55%, #1a2330 100%);
+
+  * {
+    box-sizing: border-box;
+  }
+
+  // ── Top instrument bar ─────────────────────────────────────────
+  &__bar {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.6rem 0.95rem;
+    background: rgba(15, 20, 27, 0.72);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    z-index: 3;
+  }
+
+  &__close {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    color: #b7c2cf;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 50%;
+    text-decoration: none;
+    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+
+    &:hover,
+    &:focus-visible {
+      color: $brass-strong;
+      border-color: rgba(217, 164, 65, 0.55);
+      background: rgba(217, 164, 65, 0.10);
+    }
+  }
+
+  &__id {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    margin-right: auto;
+  }
+
+  &__eyebrow {
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: $brass;
+  }
+
+  &__root {
+    font-family: $serif;
+    font-size: 1.15rem;
+    font-weight: 600;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+  }
+
+  // ── Controls ───────────────────────────────────────────────────
+  &__toggle {
+    display: none; // shown on narrow screens only
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.8rem;
+    font-size: 0.82rem;
+    color: #e6ebf1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  &__controls {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+  }
+
+  &__group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.85rem;
+  }
+
+  &__field {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 0.15rem;
+
+    span {
+      font-size: 0.6rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #93a1b0;
+    }
+  }
+
+  &__check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.82rem;
+    color: #d5dde5;
+    cursor: pointer;
+  }
+
+  select {
+    padding: 0.35rem 0.5rem;
+    font-size: 0.82rem;
+    color: #eef2f6;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+
+    option {
+      color: #1f2d3d;
+    }
+  }
+
+  input[type='checkbox'] {
+    width: 15px;
+    height: 15px;
+    accent-color: $brass;
+  }
+
+  &__btn {
+    padding: 0.45rem 0.95rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: $brass-strong;
+    background: transparent;
+    border: 1px solid rgba(217, 164, 65, 0.55);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+
+    &:hover,
+    &:focus-visible {
+      color: #201603;
+      background: $brass;
+    }
+  }
+
+  // ── Stage ──────────────────────────────────────────────────────
+  &__stage {
+    position: relative;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  &__svg {
     display: block;
-    margin: auto;
+    width: 100%;
+    height: 100%;
     cursor: grab;
     touch-action: none;
+
+    &.itree-dragging {
+      cursor: grabbing;
+    }
   }
 
-  svg.itree-dragging {
-    cursor: grabbing;
+  &__zoom {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    z-index: 2;
+
+    button {
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
+      font-size: 1.25rem;
+      line-height: 1;
+      color: #d5dde5;
+      background: rgba(15, 20, 27, 0.72);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease;
+
+      &:hover,
+      &:focus-visible {
+        color: $brass-strong;
+        border-color: rgba(217, 164, 65, 0.55);
+      }
+    }
+  }
+
+  &__toast {
+    position: absolute;
+    top: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    padding: 0.5rem 0.9rem;
+    font-size: 0.82rem;
+    color: #f4e3bd;
+    background: rgba(84, 62, 20, 0.82);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(217, 164, 65, 0.45);
+    border-radius: 10px;
+  }
+
+  &__loading {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 2;
   }
 }
 
-// Truncated notice
-.itree-truncated-notice {
-  padding: 0.5rem 0.75rem;
-  margin-bottom: 0.5rem;
-  background: #fff3cd;
-  border: 1px solid #ffe69c;
-  border-radius: 4px;
-  color: #664d03;
-  font-size: 0.85rem;
+// Narrow screens: collapse controls behind the Options toggle.
+@media (max-width: 860px) {
+  .itree-fs__bar {
+    flex-wrap: wrap;
+  }
+
+  .itree-fs__toggle {
+    display: inline-flex;
+  }
+
+  .itree-fs__controls {
+    display: none;
+    width: 100%;
+    padding-top: 0.6rem;
+    margin-top: 0.2rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .itree-fs--options-open .itree-fs__controls {
+    display: flex;
+  }
+
+  .itree-fs__root {
+    font-size: 1.02rem;
+  }
 }
+
+// ════════════════════════════════════════════════════════════════
+//  SVG nodes, edges and legend (shared by the stage)
+// ════════════════════════════════════════════════════════════════
 
 // Sex palette: soft tinted card + stronger accent bar
 $sex-colors: (
@@ -82,7 +486,6 @@ $sex-colors: (
   'U': (#eef1f4, #7a8896),
 );
 
-// Nodes (cards)
 .itree-node {
   cursor: pointer;
 
@@ -138,7 +541,7 @@ $sex-colors: (
   // Focus person
   &--root {
     .itree-card {
-      stroke: #e0a419;
+      stroke: $brass;
       stroke-width: 2.5;
       filter: drop-shadow(0 0 6px rgba(224, 164, 25, 0.55));
     }
@@ -171,7 +574,7 @@ $sex-colors: (
   }
 
   &--spouse {
-    stroke: #c97b30;
+    stroke: #d9a441;
     stroke-width: 2;
   }
 
@@ -182,28 +585,27 @@ $sex-colors: (
   }
 }
 
-// Legend
+// Legend — dark glass chip, bottom-left of the stage
 .itree-legend {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  left: 16px;
+  bottom: 16px;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 0.85rem;
-  padding: 0.4rem 0.6rem;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid $border-color;
-  border-radius: 6px;
+  gap: 0.45rem 0.9rem;
+  padding: 0.5rem 0.75rem;
+  background: rgba(15, 20, 27, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
   font-size: 0.72rem;
-  color: #45525f;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-  pointer-events: none;
+  color: #c4cdda;
   z-index: 2;
 
   &__item {
     display: inline-flex;
     align-items: center;
-    gap: 0.3rem;
+    gap: 0.35rem;
     white-space: nowrap;
   }
 
@@ -215,7 +617,7 @@ $sex-colors: (
 
     &--M { background: #e9f1fb; border: 2px solid #3b6ea5; }
     &--F { background: #fbeaf2; border: 2px solid #b5487a; }
-    &--root { background: #fff; border: 2px solid #e0a419; }
+    &--root { background: #fff; border: 2px solid #{$brass}; }
   }
 
   &__line {
@@ -224,116 +626,21 @@ $sex-colors: (
     display: inline-block;
 
     &--lineage { border-top: 2px solid #9fb0c3; }
-    &--spouse { border-top: 2px solid #c97b30; }
+    &--spouse { border-top: 2px solid #{$brass}; }
   }
 }
 
-// Loading
-.itree-loading {
-  text-align: center;
-  padding: 2rem;
-  color: #666;
-
-  i {
-    margin-right: 0.5rem;
-  }
-}
-
-// Form controls
-.itree-page-controls {
-  background: white;
-  padding: 1rem;
-  border-bottom: 1px solid $border-color;
-  margin-bottom: 1rem;
-  display: flex;
-  gap: 1rem;
-  flex-wrap: wrap;
-  align-items: center;
-
-  label {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  input,
-  select {
-    padding: 0.5rem;
-    border: 1px solid $border-color;
-    border-radius: 4px;
-    font-size: 0.9rem;
-  }
-}
-
-.itree-page-canvas {
-  background: white;
-  margin: 0 1rem 1rem 1rem;
-  border: 1px solid $border-color;
-  min-height: 600px;
-  overflow: auto;
-  position: relative;
-}
-
-// Admin form
-.form-group {
-  margin-bottom: 1rem;
-
-  label {
-    display: block;
-    margin-bottom: 0.5rem;
-    font-weight: 600;
-  }
-
-  input,
-  select {
-    width: 100%;
-    padding: 0.5rem;
-    border: 1px solid $border-color;
-    border-radius: 4px;
-    font-size: 1rem;
-  }
-}
-
-// Responsive
-@media (max-width: 768px) {
-  .itree-canvas {
-    min-height: 300px;
-  }
-
-  .itree-toolbar {
-    padding: 0.5rem;
-
-    button {
-      padding: 0.4rem 0.8rem;
-      font-size: 0.8rem;
-    }
-  }
-
-  .itree-page-controls {
-    flex-direction: column;
-    align-items: flex-start;
-
-    label {
-      width: 100%;
-
-      input,
-      select {
-        width: 100%;
-      }
-    }
-  }
-}
-
-// Print
+// Print — drop the chrome, show the tree
 @media print {
-  .itree-toolbar,
-  .itree-page-controls {
-    display: none;
+  .itree-fs {
+    position: static;
+    color: #000;
+    background: #fff;
   }
 
-  .itree-canvas,
-  .itree-page-canvas {
-    border: none;
-    background: white;
+  .itree-fs__bar,
+  .itree-fs__zoom,
+  .itree-legend {
+    display: none;
   }
 }

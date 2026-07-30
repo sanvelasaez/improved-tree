@@ -496,6 +496,22 @@ export default class TreeRenderer {
   }
 
   /**
+   * Step the zoom in, clamped to the same range as wheel zoom.
+   */
+  zoomIn() {
+    this.scale = Math.min(3, this.scale * 1.2);
+    this.updateTransform();
+  }
+
+  /**
+   * Step the zoom out, clamped to the same range as wheel zoom.
+   */
+  zoomOut() {
+    this.scale = Math.max(0.5, this.scale / 1.2);
+    this.updateTransform();
+  }
+
+  /**
    * Show loading indicator
    */
   showLoading(show) {

@@ -9,6 +9,8 @@ use Fisharebest\Webtrees\FlashMessages;
 use Fisharebest\Webtrees\Individual;
 use Fisharebest\Webtrees\I18N;
 use Fisharebest\Webtrees\Module\AbstractModule;
+use Fisharebest\Webtrees\Module\ModuleBlockInterface;
+use Fisharebest\Webtrees\Module\ModuleBlockTrait;
 use Fisharebest\Webtrees\Module\ModuleChartInterface;
 use Fisharebest\Webtrees\Module\ModuleChartTrait;
 use Fisharebest\Webtrees\Module\ModuleConfigInterface;
@@ -17,11 +19,14 @@ use Fisharebest\Webtrees\Module\ModuleCustomInterface;
 use Fisharebest\Webtrees\Module\ModuleCustomTrait;
 use Fisharebest\Webtrees\Module\ModuleGlobalInterface;
 use Fisharebest\Webtrees\Module\ModuleGlobalTrait;
-use Fisharebest\Webtrees\Module\ModuleTabInterface;
-use Fisharebest\Webtrees\Module\ModuleTabTrait;
+use Fisharebest\Webtrees\Module\ModuleMenuInterface;
+use Fisharebest\Webtrees\Module\ModuleMenuTrait;
+use Fisharebest\Webtrees\Menu;
 use Fisharebest\Webtrees\Registry;
+use Fisharebest\Webtrees\Tree;
 use Fisharebest\Webtrees\Validator;
 use Fisharebest\Webtrees\View;
+use Illuminate\Support\Str;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
@@ -33,13 +38,15 @@ use function view;
 final class ImprovedTreeModule extends AbstractModule implements
     ModuleCustomInterface,
     ModuleGlobalInterface,
-    ModuleTabInterface,
+    ModuleMenuInterface,
+    ModuleBlockInterface,
     ModuleChartInterface,
     ModuleConfigInterface
 {
     use ModuleCustomTrait;
     use ModuleGlobalTrait;
-    use ModuleTabTrait;
+    use ModuleMenuTrait;
+    use ModuleBlockTrait;
     use ModuleChartTrait;
     use ModuleConfigTrait;
 
@@ -67,6 +74,7 @@ final class ImprovedTreeModule extends AbstractModule implements
         'default_consanguinity_degree' => '5',
         'default_show_photos' => '1',
         'default_show_dates' => '1',
+        'show_home_button' => '1',
         'max_nodes_guest' => '500',
         'max_nodes_user' => '1000',
         'max_nodes_admin' => '2000',
@@ -108,44 +116,105 @@ final class ImprovedTreeModule extends AbstractModule implements
             '<script src="' . e($this->assetUrl('js/improved-tree.js')) . '"></script>';
     }
 
-    // Tab interface methods
-    public function tabTitle(): string
+    // Menu interface methods — puts an "access the tree" button on every page,
+    // including the tree home page. Gated by the show_home_button preference.
+    public function defaultMenuOrder(): int
     {
-        return $this->title();
+        return 1;
     }
 
-    public function defaultTabOrder(): int
+    public function getMenu(Tree $tree): ?Menu
     {
-        return 0;
+        if ($this->preference('show_home_button') !== '1') {
+            return null;
+        }
+
+        $url = route('module', [
+            'module' => $this->name(),
+            'action' => 'Tree',
+            'tree'   => $tree->name(),
+        ]);
+
+        return new Menu(
+            I18N::translate('Interactive tree'),
+            $url,
+            'menu-improved-tree',
+            ['rel' => 'nofollow']
+        );
     }
 
-    public function hasTabContent(Individual $individual): bool
+    /**
+     * Spanish labels for this module's own strings (webtrees only ships
+     * translations for its core strings, not custom-module ones).
+     *
+     * @return array<string, string>
+     */
+    public function customTranslations(string $language): array
     {
-        return $individual->canShow();
+        if (str_starts_with($language, 'es')) {
+            return [
+                'Interactive tree'                => 'Árbol interactivo',
+                'Consanguinity degree'            => 'Grado de consanguinidad',
+                'Off (use levels)'                => 'Desactivado (usar niveles)',
+                'Degree %s'                       => 'Grado %s',
+                'Ancestor depth'                  => 'Profundidad de ascendientes',
+                'Descendant depth'                => 'Profundidad de descendientes',
+                'Siblings'                        => 'Hermanos',
+                'Photos'                          => 'Fotos',
+                'Options'                         => 'Opciones',
+                'Refresh'                         => 'Actualizar',
+                'Zoom in'                         => 'Acercar',
+                'Zoom out'                        => 'Alejar',
+                'Open family tree'                => 'Abrir árbol genealógico',
+                'Explore the tree of %s'          => 'Explora el árbol de %s',
+                'Explore your family tree'        => 'Explora tu árbol genealógico',
+                'Open the interactive tree on a full screen and navigate between all your relatives.'
+                    => 'Abre el árbol interactivo a pantalla completa y navega entre todos tus familiares.',
+                'Open the interactive tree on a full screen, rooted on this person. Pan, zoom and jump to any relative.'
+                    => 'Abre el árbol interactivo a pantalla completa, con esta persona como raíz. Desplázate, haz zoom y salta a cualquier familiar.',
+                'Home page'                       => 'Página de inicio',
+                'Show a “Family tree” button in the main menu'
+                    => 'Mostrar un botón de “Árbol genealógico” en el menú principal',
+                'Adds a button to the main menu (shown on the home page and everywhere else) that opens the full-screen tree, rooted on the tree’s default individual.'
+                    => 'Añade un botón al menú principal (visible en la página de inicio y en el resto) que abre el árbol a pantalla completa, con el individuo por defecto del árbol como raíz.',
+            ];
+        }
+
+        return [];
     }
 
-    public function isGrayedOut(Individual $individual): bool
+    // Block interface methods — lets users add an "open the tree" button to the
+    // tree home page (and their own page) via "Customize this page".
+    public function getBlock(Tree $tree, int $block_id, string $context, array $config = []): string
     {
-        return false;
-    }
-
-    public function getTabContent(Individual $individual): string
-    {
-        return view($this->name() . '::tab', [
-            'module'     => $this,
-            'tree'       => $individual->tree(),
-            'individual' => $individual,
-            'graph_url'  => route('module', [
-                'module'  => $this->name(),
-                'action'  => 'Graph',
-                'tree'    => $individual->tree()->name(),
-                'xref'    => $individual->xref(),
-                'context' => 'tab',
+        $content = view($this->name() . '::block', [
+            'module'   => $this,
+            'tree_url' => route('module', [
+                'module' => $this->name(),
+                'action' => 'Tree',
+                'tree'   => $tree->name(),
             ]),
         ]);
+
+        if ($context !== self::CONTEXT_EMBED) {
+            return view('modules/block-template', [
+                'block'      => Str::kebab($this->name()),
+                'id'         => $block_id,
+                'config_url' => '',
+                'title'      => I18N::translate('Interactive tree'),
+                'content'    => $content,
+            ]);
+        }
+
+        return $content;
     }
 
-    public function canLoadAjax(): bool
+    public function isTreeBlock(): bool
+    {
+        return true;
+    }
+
+    public function isUserBlock(): bool
     {
         return true;
     }
@@ -177,11 +246,39 @@ final class ImprovedTreeModule extends AbstractModule implements
         $individual = Registry::individualFactory()->make($xref, $tree);
         $individual = Auth::checkIndividualAccess($individual, false, true);
 
+        return $this->treePageResponse($tree, $individual);
+    }
+
+    /**
+     * Full-viewport tree page. Entry point for the home-page menu button and the
+     * individual-page button. When no xref is given, roots the tree at the tree's
+     * significant individual so it can be opened from the home page.
+     */
+    public function getTreeAction(ServerRequestInterface $request): ResponseInterface
+    {
+        $tree = Validator::attributes($request)->tree();
+        $user = Validator::attributes($request)->user();
+
+        Auth::checkComponentAccess($this, ModuleChartInterface::class, $tree, $user);
+
+        $xref       = Validator::queryParams($request)->string('xref', '');
+        $individual = $tree->significantIndividual($user, $xref);
+        $individual = Auth::checkIndividualAccess($individual, false, true);
+
+        return $this->treePageResponse($tree, $individual);
+    }
+
+    /**
+     * Render the shared full-viewport tree view rooted at the given individual.
+     */
+    private function treePageResponse(Tree $tree, Individual $individual): ResponseInterface
+    {
         return $this->viewResponse($this->name() . '::page', [
             'module'     => $this,
             'tree'       => $tree,
             'individual' => $individual,
             'title'      => $this->chartTitle($individual),
+            'back_url'   => $individual->url(),
             'default_consanguinity_degree' => (int) $this->preference('default_consanguinity_degree'),
             'default_ancestor_depth'       => (int) $this->preference('default_ancestor_depth'),
             'default_descendant_depth'     => (int) $this->preference('default_descendant_depth'),
@@ -270,6 +367,7 @@ final class ImprovedTreeModule extends AbstractModule implements
         $this->setPreference('default_consanguinity_degree', (string) $params->isBetween(self::MIN_CONSANGUINITY_DEGREE, self::MAX_CONSANGUINITY_DEGREE)->integer('default_consanguinity_degree', 0));
         $this->setPreference('default_show_photos', $params->boolean('default_show_photos', false) ? '1' : '0');
         $this->setPreference('default_show_dates', $params->boolean('default_show_dates', false) ? '1' : '0');
+        $this->setPreference('show_home_button', $params->boolean('show_home_button', false) ? '1' : '0');
         $this->setPreference('max_nodes_guest', (string) $params->isBetween(self::MIN_MAX_NODES_GUEST_USER, self::MAX_MAX_NODES_GUEST_USER)->integer('max_nodes_guest', 500));
         $this->setPreference('max_nodes_user', (string) $params->isBetween(self::MIN_MAX_NODES_GUEST_USER, self::MAX_MAX_NODES_GUEST_USER)->integer('max_nodes_user', 1000));
         $this->setPreference('max_nodes_admin', (string) $params->isBetween(self::MIN_MAX_NODES_ADMIN, self::MAX_MAX_NODES_ADMIN)->integer('max_nodes_admin', 2000));
