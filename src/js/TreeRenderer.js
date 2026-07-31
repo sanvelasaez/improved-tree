@@ -2,6 +2,20 @@
  * TreeRenderer - Handles SVG rendering and interaction
  */
 
+// Module-level cache of graph responses, keyed by full request URL (params
+// included). Shared by every renderer so reopening the overlay — or toggling an
+// option back to a previous combo — renders from memory with no network round
+// trip. Bounded by a simple FIFO cap; genealogical graphs are small JSON.
+const GRAPH_CACHE = new Map();
+const GRAPH_CACHE_MAX = 24;
+
+function cacheGraph(key, graph) {
+  GRAPH_CACHE.set(key, graph);
+  if (GRAPH_CACHE.size > GRAPH_CACHE_MAX) {
+    GRAPH_CACHE.delete(GRAPH_CACHE.keys().next().value);
+  }
+}
+
 export default class TreeRenderer {
   constructor(svgElement, options = {}) {
     this.svg = svgElement;
@@ -33,24 +47,36 @@ export default class TreeRenderer {
     Object.keys(params).forEach((key) => {
       url.searchParams.set(key, params[key]);
     });
+    const cacheKey = url.toString();
+
+    // Cache hit (reopen / repeated option combo): render synchronously, no fetch.
+    if (GRAPH_CACHE.has(cacheKey)) {
+      this.currentGraph = GRAPH_CACHE.get(cacheKey);
+      this.renderGraph(this.currentGraph);
+      this.showLoading(false);
+      return Promise.resolve(this.currentGraph);
+    }
 
     this.showLoading(true);
 
-    fetch(url.toString())
+    return fetch(cacheKey)
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
       })
       .then((graph) => {
+        cacheGraph(cacheKey, graph);
         this.currentGraph = graph;
         this.renderGraph(graph);
         this.showLoading(false);
+        return graph;
       })
       .catch((error) => {
         // eslint-disable-next-line no-console
         console.error('Error loading graph:', error);
         this.showLoading(false);
         this.showError('Error loading tree');
+        return null;
       });
   }
 

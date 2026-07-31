@@ -206,6 +206,11 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 // ════════════════════════════════════════════════════════════════
 //  Full-viewport tree — "lineage atlas" stage
 // ════════════════════════════════════════════════════════════════
+@keyframes itree-fs-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
 .itree-fs {
   position: fixed;
   inset: 0;
@@ -218,6 +223,11 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     radial-gradient(1200px 700px at 78% -10%, rgba(217, 164, 65, 0.10), transparent 60%),
     radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.05) 1px, transparent 0) 0 0 / 26px 26px,
     linear-gradient(160deg, #0f141b 0%, #161d28 55%, #1a2330 100%);
+
+  // Injected as an overlay (Modal action): fade in so it doesn't pop.
+  &[data-itree-modal] {
+    animation: itree-fs-in 0.18s ease-out;
+  }
 
   * {
     box-sizing: border-box;
@@ -445,6 +455,73 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     left: 50%;
     transform: translate(-50%, -50%);
     z-index: 2;
+  }
+}
+
+// ── Loading skeleton — shown instantly while the overlay is fetched ─────
+@keyframes itree-skel-shimmer {
+  from { background-position: -420px 0; }
+  to   { background-position: 420px 0; }
+}
+
+@keyframes itree-skel-spin {
+  to { transform: rotate(360deg); }
+}
+
+.itree-fs--skeleton {
+  z-index: 1056; // sits above the real overlay until its graph is ready
+  cursor: progress;
+  transition: opacity 0.25s ease;
+
+  &.itree-fs--leaving {
+    opacity: 0;
+  }
+
+  .itree-skel-line {
+    height: 11px;
+    border-radius: 6px;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.06) 25%,
+      rgba(255, 255, 255, 0.16) 37%,
+      rgba(255, 255, 255, 0.06) 63%
+    );
+    background-size: 840px 100%;
+    animation: itree-skel-shimmer 1.4s linear infinite;
+  }
+
+  .itree-skel-line--sm { width: 84px; }
+  .itree-skel-line--lg { width: 172px; margin-top: 7px; }
+
+  .itree-skel-center {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.9rem;
+  }
+
+  .itree-skel-spinner {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, 0.14);
+    border-top-color: $brass-strong;
+    animation: itree-skel-spin 0.8s linear infinite;
+  }
+
+  .itree-skel-label {
+    font-size: 0.9rem;
+    letter-spacing: 0.02em;
+    color: #c4cdda;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .itree-skel-line,
+    .itree-skel-spinner {
+      animation: none;
+    }
   }
 }
 

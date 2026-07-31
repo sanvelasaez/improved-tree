@@ -135,11 +135,19 @@ final class ImprovedTreeModule extends AbstractModule implements
             'tree'   => $tree->name(),
         ]);
 
+        // The tree opens as an in-page overlay (no navigation). data-itree-modal-url
+        // is picked up by the bundle; the href stays as a no-JS / deep-link fallback.
+        $modal_url = route('module', [
+            'module' => $this->name(),
+            'action' => 'Modal',
+            'tree'   => $tree->name(),
+        ]);
+
         return new Menu(
             I18N::translate('Interactive tree'),
             $url,
             'menu-improved-tree',
-            ['rel' => 'nofollow']
+            ['rel' => 'nofollow', 'data-itree-modal-url' => $modal_url]
         );
     }
 
@@ -188,10 +196,15 @@ final class ImprovedTreeModule extends AbstractModule implements
     public function getBlock(Tree $tree, int $block_id, string $context, array $config = []): string
     {
         $content = view($this->name() . '::block', [
-            'module'   => $this,
-            'tree_url' => route('module', [
+            'module'    => $this,
+            'tree_url'  => route('module', [
                 'module' => $this->name(),
                 'action' => 'Tree',
+                'tree'   => $tree->name(),
+            ]),
+            'modal_url' => route('module', [
+                'module' => $this->name(),
+                'action' => 'Modal',
                 'tree'   => $tree->name(),
             ]),
         ]);
@@ -269,15 +282,46 @@ final class ImprovedTreeModule extends AbstractModule implements
     }
 
     /**
-     * Render the shared full-viewport tree view rooted at the given individual.
+     * Render the shared full-viewport tree view rooted at the given individual,
+     * as a standalone page (deep-link / no-JS fallback).
      */
     private function treePageResponse(Tree $tree, Individual $individual): ResponseInterface
     {
         return $this->viewResponse($this->name() . '::page', [
-            'module'     => $this,
-            'tree'       => $tree,
+            'module' => $this,
+            'title'  => $this->chartTitle($individual),
+        ] + $this->shellData($tree, $individual));
+    }
+
+    /**
+     * In-page overlay: returns just the tree shell (no layout) so the bundle can
+     * inject it as a popup without a full page load. xref is optional — when
+     * absent it roots at the tree's significant individual (home-page button).
+     */
+    public function getModalAction(ServerRequestInterface $request): ResponseInterface
+    {
+        $tree = Validator::attributes($request)->tree();
+        $user = Validator::attributes($request)->user();
+
+        Auth::checkComponentAccess($this, ModuleChartInterface::class, $tree, $user);
+
+        $xref       = Validator::queryParams($request)->string('xref', '');
+        $individual = $tree->significantIndividual($user, $xref);
+        $individual = Auth::checkIndividualAccess($individual, false, true);
+
+        return response(view($this->name() . '::_tree-shell', $this->shellData($tree, $individual)));
+    }
+
+    /**
+     * Data shared by the standalone page and the overlay: the graph endpoint,
+     * the close/back target and the default control values.
+     *
+     * @return array<string, mixed>
+     */
+    private function shellData(Tree $tree, Individual $individual): array
+    {
+        return [
             'individual' => $individual,
-            'title'      => $this->chartTitle($individual),
             'back_url'   => $individual->url(),
             'default_consanguinity_degree' => (int) $this->preference('default_consanguinity_degree'),
             'default_ancestor_depth'       => (int) $this->preference('default_ancestor_depth'),
@@ -292,7 +336,7 @@ final class ImprovedTreeModule extends AbstractModule implements
                 'xref'    => $individual->xref(),
                 'context' => 'chart',
             ]),
-        ]);
+        ];
     }
 
     public function getGraphAction(ServerRequestInterface $request): ResponseInterface

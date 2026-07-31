@@ -13,7 +13,9 @@
       "mcp__playwright__browser_click",
       "mcp__playwright__browser_find",
       "Bash(echo \"EXIT:$?\")",
-      "Bash(xargs grep -l \"main-blocks\\\\|available-blocks\")"
+      "Bash(xargs grep -l \"main-blocks\\\\|available-blocks\")",
+      "mcp__playwright__browser_run_code_unsafe",
+      "mcp__playwright__browser_network_requests"
     ]
   },
   "enabledMcpjsonServers": [
