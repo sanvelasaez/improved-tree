@@ -23,7 +23,6 @@ module.exports = (env = {}) => {
       { from: 'module.php',                to: path.resolve(__dirname, 'dist/module.php') },
       { from: 'ImprovedTreeModule.php',    to: path.resolve(__dirname, 'dist/ImprovedTreeModule.php') },
       { from: 'GraphBuilder.php',          to: path.resolve(__dirname, 'dist/GraphBuilder.php') },
-      { from: 'NodePresenter.php',         to: path.resolve(__dirname, 'dist/NodePresenter.php') },
       { from: 'resources/views',           to: path.resolve(__dirname, 'dist/resources/views') },
     );
   } else if (target === 'local') {
@@ -34,7 +33,6 @@ module.exports = (env = {}) => {
       { from: 'module.php',                to: `${DEV_MODULE}/module.php`, force: true },
       { from: 'ImprovedTreeModule.php',    to: `${DEV_MODULE}/ImprovedTreeModule.php`, force: true },
       { from: 'GraphBuilder.php',          to: `${DEV_MODULE}/GraphBuilder.php`, force: true },
-      { from: 'NodePresenter.php',         to: `${DEV_MODULE}/NodePresenter.php`, force: true },
       { from: 'resources/views',           to: `${DEV_MODULE}/resources/views`, force: true },
     );
   }

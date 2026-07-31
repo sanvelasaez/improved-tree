@@ -15,7 +15,8 @@
       "Bash(echo \"EXIT:$?\")",
       "Bash(xargs grep -l \"main-blocks\\\\|available-blocks\")",
       "mcp__playwright__browser_run_code_unsafe",
-      "mcp__playwright__browser_network_requests"
+      "mcp__playwright__browser_network_requests",
+      "mcp__playwright__browser_network_request"
     ]
   },
   "enabledMcpjsonServers": [

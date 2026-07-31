@@ -68,6 +68,287 @@ function unlockScroll() {
 }
 
 // ────────────────────────────────────────────────────────────────
+//  Export (PNG / SVG) — client-side, from the live SVG.
+// ────────────────────────────────────────────────────────────────
+
+let MODULE_CSS = null;
+
+// Concatenate the module's own stylesheet rules (same-origin) so the exported
+// SVG carries its styling without the external file. Cached after first read.
+function moduleCss() {
+  if (MODULE_CSS !== null) {
+    return MODULE_CSS;
+  }
+  let css = '';
+  Array.from(document.styleSheets).forEach((sheet) => {
+    if (!sheet.href || sheet.href.indexOf('improved-tree') === -1) {
+      return;
+    }
+    try {
+      Array.from(sheet.cssRules).forEach((rule) => {
+        css += `${rule.cssText}\n`;
+      });
+    } catch (e) {
+      // Cross-origin sheet: rules are unreadable; skip it.
+    }
+  });
+  MODULE_CSS = css;
+  return css;
+}
+
+function triggerDownload(url, filename, revoke) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  if (revoke) {
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+}
+
+function downloadSvg(svgString, filename) {
+  const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  triggerDownload(URL.createObjectURL(blob), filename, true);
+}
+
+function downloadPng(svgString, width, height, filename) {
+  const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const img = new Image();
+  img.onload = () => {
+    const scale = 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    ctx.drawImage(img, 0, 0);
+    URL.revokeObjectURL(url);
+    canvas.toBlob((out) => {
+      if (out) {
+        triggerDownload(URL.createObjectURL(out), filename, true);
+      }
+    }, 'image/png');
+  };
+  img.onerror = () => URL.revokeObjectURL(url);
+  img.src = url;
+}
+
+function safeFilename(label) {
+  const base = (label || 'arbol').trim().replace(/[^\wÀ-ſ-]+/g, '-').replace(/^-+|-+$/g, '');
+  return base || 'arbol';
+}
+
+// ────────────────────────────────────────────────────────────────
+//  Side panel — per-individual detail, fetched on demand as the user
+//  navigates. Kept out of the graph JSON so a selection never blocks on
+//  the whole tree rebuilding. Cached per detail URL like the graph.
+// ────────────────────────────────────────────────────────────────
+
+const DETAIL_CACHE = new Map();
+const DETAIL_CACHE_MAX = 48;
+
+function cacheDetail(key, detail) {
+  DETAIL_CACHE.set(key, detail);
+  if (DETAIL_CACHE.size > DETAIL_CACHE_MAX) {
+    DETAIL_CACHE.delete(DETAIL_CACHE.keys().next().value);
+  }
+}
+
+function escapeHtml(value) {
+  return String(value === null || value === undefined ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function sexKey(sex) {
+  if (sex === 'F') return 'F';
+  if (sex === 'M') return 'M';
+  return 'U';
+}
+
+function panelLabels(isEs) {
+  if (isEs) {
+    return {
+      record: 'Abrir ficha completa',
+      restricted: 'Información restringida por privacidad.',
+      error: 'No se pudo cargar la información.',
+      gallery: 'Galería',
+      viewPhoto: 'Ampliar foto',
+      timeline: 'Línea de tiempo',
+      moreInfo: 'Más información',
+      edit: 'Editar',
+      add: 'Añadir',
+    };
+  }
+  return {
+    record: 'Open full record',
+    restricted: 'Information restricted for privacy.',
+    error: 'Could not load information.',
+    gallery: 'Gallery',
+    viewPhoto: 'Enlarge photo',
+    timeline: 'Timeline',
+    moreInfo: 'More information',
+    edit: 'Edit',
+    add: 'Add',
+  };
+}
+
+// Small pencil/plus link shown when the viewer may edit. Native <a target=_blank>
+// so the panel's click delegation ignores it (it navigates on its own).
+function editLink(url, title, isAdd) {
+  if (!url) {
+    return '';
+  }
+  const cls = isAdd ? 'itree-edit itree-edit--add' : 'itree-edit';
+  const glyph = isAdd
+    ? '<path d="M12 5v14M5 12h14"></path>'
+    : '<path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path>';
+  return `<a class="${cls}" href="${escapeHtml(url)}" target="_blank" rel="noopener"`
+    + ` title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">`
+    + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"'
+    + ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyph}</svg></a>`;
+}
+
+// Collapsible section wrapper. `addUrl` renders an "add" pencil in the header.
+function sectionHtml(title, bodyHtml, addUrl, addTitle) {
+  if (!bodyHtml) {
+    return '';
+  }
+  return '<section class="itree-panel__section itree-sec" data-itree-sec>'
+    + '<div class="itree-sec__head">'
+    + '<button type="button" class="itree-sec__toggle" data-itree-section-toggle aria-expanded="true">'
+    + '<svg class="itree-sec__chev" viewBox="0 0 24 24" width="14" height="14" fill="none"'
+    + ' stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"'
+    + ' aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>'
+    + `<span class="itree-sec__title">${escapeHtml(title)}</span></button>${
+      editLink(addUrl, addTitle, true)
+    }</div>`
+    + `<div class="itree-sec__body">${bodyHtml}</div></section>`;
+}
+
+function panelSkeletonHtml() {
+  return ''
+    + '<div class="itree-panel__head">'
+    + '<div class="itree-panel__avatar itree-skel-block"></div>'
+    + '<div class="itree-panel__heads">'
+    + '<span class="itree-skel-line itree-skel-line--lg"></span>'
+    + '<span class="itree-skel-line itree-skel-line--sm"></span>'
+    + '</div></div>'
+    + '<div class="itree-panel__section">'
+    + '<span class="itree-skel-line"></span>'
+    + '<span class="itree-skel-line"></span>'
+    + '<span class="itree-skel-line itree-skel-line--sm"></span>'
+    + '</div>';
+}
+
+function renderRelative(p) {
+  const name = escapeHtml(p.name || '?');
+  const life = p.lifespan ? `<span class="itree-rel__life">${escapeHtml(p.lifespan)}</span>` : '';
+  const dot = `<i class="itree-rel__dot itree-rel__dot--${sexKey(p.sex)}" aria-hidden="true"></i>`;
+
+  if (p.clickable && p.xref) {
+    return `<li><button type="button" class="itree-rel" data-itree-rel data-xref="${escapeHtml(p.xref)}" data-label="${escapeHtml(p.name)}">${dot}<span class="itree-rel__name">${name}</span>${life}</button></li>`;
+  }
+
+  return `<li><span class="itree-rel itree-rel--static">${dot}<span class="itree-rel__name">${name}</span>${life}</span></li>`;
+}
+
+function renderPanelDetail(detail, isEs) {
+  const labels = panelLabels(isEs);
+  const name = escapeHtml(detail.name || '?');
+  const life = detail.lifespan ? `<span class="itree-panel__life">${escapeHtml(detail.lifespan)}</span>` : '';
+  const media = detail.media || [];
+  let avatar;
+  if (detail.thumbnail && media.length) {
+    avatar = `<button type="button" class="itree-panel__avatar-btn" data-itree-media-index="0" aria-label="${escapeHtml(labels.viewPhoto)}"><img class="itree-panel__avatar" src="${escapeHtml(detail.thumbnail)}" alt=""></button>`;
+  } else if (detail.thumbnail) {
+    avatar = `<img class="itree-panel__avatar" src="${escapeHtml(detail.thumbnail)}" alt="">`;
+  } else {
+    avatar = `<div class="itree-panel__avatar itree-panel__avatar--none itree-panel__avatar--${sexKey(detail.sex)}" aria-hidden="true"></div>`;
+  }
+
+  let html = ''
+    + `<div class="itree-panel__head">${
+      avatar
+    }<div class="itree-panel__heads">`
+    + `<h2 class="itree-panel__name">${name}</h2>${
+      life
+    }</div></div>`;
+
+  if (detail.url) {
+    html += `<a class="itree-panel__record" href="${escapeHtml(detail.url)}" target="_blank" rel="noopener">${escapeHtml(labels.record)}</a>`;
+  }
+
+  if (detail.canShow === false) {
+    html += `<p class="itree-panel__restricted">${escapeHtml(labels.restricted)}</p>`;
+    return html;
+  }
+
+  if (detail.facts && detail.facts.length) {
+    html += '<ul class="itree-panel__facts">';
+    detail.facts.forEach((f) => {
+      const value = f.value ? `<span class="itree-fact__value">${escapeHtml(f.value)}</span>` : '';
+      const place = f.place ? `<span class="itree-fact__place">${escapeHtml(f.place)}</span>` : '';
+      const pencil = editLink(f.editUrl, labels.edit, false);
+      html += `<li class="itree-fact"><span class="itree-fact__label">${escapeHtml(f.label)}</span>${value}${place}${pencil}</li>`;
+    });
+    html += '</ul>';
+  }
+
+  if (detail.timeline && detail.timeline.length) {
+    let body = '<ul class="itree-tl">';
+    detail.timeline.forEach((e) => {
+      const place = e.place ? `<span class="itree-tl__place">${escapeHtml(e.place)}</span>` : '';
+      const pencil = editLink(e.editUrl, labels.edit, false);
+      body += `<li class="itree-tl__item"><span class="itree-tl__date">${escapeHtml(e.date)}</span>`
+        + `<span class="itree-tl__body"><span class="itree-tl__label">${escapeHtml(e.label)}</span>${place}</span>${pencil}</li>`;
+    });
+    body += '</ul>';
+    html += sectionHtml(labels.timeline, body, detail.addEventUrl, labels.add);
+  }
+
+  if (detail.attributes && detail.attributes.length) {
+    let body = '<ul class="itree-panel__facts">';
+    detail.attributes.forEach((a) => {
+      const value = a.value ? `<span class="itree-fact__value">${escapeHtml(a.value)}</span>` : '';
+      const place = a.place ? `<span class="itree-fact__place">${escapeHtml(a.place)}</span>` : '';
+      const pencil = editLink(a.editUrl, labels.edit, false);
+      body += `<li class="itree-fact"><span class="itree-fact__label">${escapeHtml(a.label)}</span>${value}${place}${pencil}</li>`;
+    });
+    body += '</ul>';
+    html += sectionHtml(labels.moreInfo, body, detail.addAttributeUrl, labels.add);
+  }
+
+  if (media.length > 1) {
+    let body = '<div class="itree-gallery">';
+    media.forEach((m, i) => {
+      body += `<button type="button" class="itree-gallery__item" data-itree-media-index="${i}" aria-label="${escapeHtml(labels.viewPhoto)}"><img src="${escapeHtml(m.thumb)}" alt="${escapeHtml(m.title || '')}" loading="lazy"></button>`;
+    });
+    body += '</div>';
+    html += sectionHtml(labels.gallery, body, null, null);
+  }
+
+  (detail.groups || []).forEach((group) => {
+    if (!group.people || !group.people.length) {
+      return;
+    }
+    let body = '<ul class="itree-panel__rel-list">';
+    group.people.forEach((p) => {
+      body += renderRelative(p);
+    });
+    body += '</ul>';
+    html += sectionHtml(group.label, body, null, null);
+  });
+
+  return html;
+}
+
+// ────────────────────────────────────────────────────────────────
 //  Tree shell — the full-viewport chrome (bar, controls, SVG stage).
 //  Used both as a standalone page and injected as an overlay.
 // ────────────────────────────────────────────────────────────────
@@ -94,7 +375,7 @@ function mountShell(shellEl, options = {}) {
     return NOOP;
   }
 
-  const consanguinityDeg = shellEl.querySelector('[data-itree-consanguinity-degree]');
+  const linkLevel = shellEl.querySelector('[data-itree-link-level]');
   const levelControls = shellEl.querySelector('[data-itree-level-controls]');
   const ancestorDepth = shellEl.querySelector('[data-itree-ancestor-depth]');
   const descendantDepth = shellEl.querySelector('[data-itree-descendant-depth]');
@@ -102,27 +383,79 @@ function mountShell(shellEl, options = {}) {
   const includeSpouses = shellEl.querySelector('[data-itree-include-spouses]');
   const showPhotos = shellEl.querySelector('[data-itree-show-photos]');
   const refreshBtn = shellEl.querySelector('[data-itree-refresh]');
+  const exportPngBtn = shellEl.querySelector('[data-itree-export-png]');
+  const exportSvgBtn = shellEl.querySelector('[data-itree-export-svg]');
+  const printBtn = shellEl.querySelector('[data-itree-print]');
   const centerBtn = shellEl.querySelector('[data-itree-center]');
   const zoomInBtn = shellEl.querySelector('[data-itree-zoom-in]');
   const zoomOutBtn = shellEl.querySelector('[data-itree-zoom-out]');
   const toggleBtn = shellEl.querySelector('[data-itree-toggle]');
   const closeBtn = shellEl.querySelector('[data-itree-close]');
 
+  const panel = shellEl.querySelector('[data-itree-panel]');
+  const panelBody = shellEl.querySelector('[data-itree-panel-body]');
+  const panelCollapseBtn = shellEl.querySelector('[data-itree-panel-collapse]');
+  const panelOpenBtn = shellEl.querySelector('[data-itree-panel-open]');
+
+  const lightbox = shellEl.querySelector('[data-itree-lightbox]');
+  const lightboxImg = shellEl.querySelector('[data-itree-lightbox-img]');
+  const lightboxCaption = shellEl.querySelector('[data-itree-lightbox-caption]');
+  const lightboxCloseBtn = shellEl.querySelector('[data-itree-lightbox-close]');
+  const lightboxPrevBtn = shellEl.querySelector('[data-itree-lightbox-prev]');
+  const lightboxNextBtn = shellEl.querySelector('[data-itree-lightbox-next]');
+  const rootLabelEl = shellEl.querySelector('.itree-fs__root');
+
+  const backBtn = shellEl.querySelector('[data-itree-back]');
+  const forwardBtn = shellEl.querySelector('[data-itree-forward]');
+  const crumbsEl = shellEl.querySelector('[data-itree-crumbs]');
+  const shareBtn = shellEl.querySelector('[data-itree-share]');
+  const treeUrl = shellEl.dataset.treeUrl || '';
+
+  const searchWrap = shellEl.querySelector('[data-itree-search]');
+  const searchInput = shellEl.querySelector('[data-itree-search-input]');
+  const searchResults = shellEl.querySelector('[data-itree-search-results]');
+  const searchUrl = shellEl.dataset.searchUrl || '';
+
+  const detailUrl = shellEl.dataset.detailUrl || '';
+  const rootXref = shellEl.dataset.rootXref || '';
+  const isEs = (document.documentElement.getAttribute('lang') || '').toLowerCase().startsWith('es');
+
+  // Navigation state: which person is the current root, whether the user has
+  // explicitly collapsed the panel (we then stop auto-opening it), and the
+  // in-flight detail request so a new selection can abort the previous one.
+  let currentXref = rootXref;
+  let panelUserCollapsed = false;
+  let detailController = null;
+  // Media of the current individual, feeding the lightbox viewer.
+  let currentMedia = [];
+
+  // In-tree history: a trail of visited roots driven by the browser's own
+  // history so its Back/Forward, the in-bar arrows and the breadcrumbs all move
+  // through the exact same navigation. `boundaryPushed` marks that the overlay
+  // owner already pushed a history entry (see openModal); `suppressHistory`
+  // stops a popstate-driven re-selection from pushing a new entry.
+  const boundaryPushed = options.boundaryPushed || false;
+  const canHistory = !!(window.history && window.history.pushState);
+  let trail = [];
+  let pos = -1;
+  let suppressHistory = false;
+
   const renderer = new TreeRenderer(svg);
 
-  const isConsanguinityMode = () => parseInt(consanguinityDeg.value, 10) > 0;
+  const isLinkMode = () => parseInt(linkLevel.value, 10) > 0;
 
   const updateLevelControlsVisibility = () => {
-    levelControls.style.display = isConsanguinityMode() ? 'none' : '';
+    levelControls.style.display = isLinkMode() ? 'none' : '';
   };
 
   const currentParams = () => {
     const params = {
-      consanguinity_degree: consanguinityDeg.value,
+      xref: currentXref,
+      link_level: linkLevel.value,
       include_spouses: includeSpouses.checked ? '1' : '0',
       show_photos: showPhotos.checked ? '1' : '0',
     };
-    if (!isConsanguinityMode()) {
+    if (!isLinkMode()) {
       params.ancestor_depth = ancestorDepth.value;
       params.descendant_depth = descendantDepth.value;
       params.include_siblings = includeSiblings.checked ? '1' : '0';
@@ -132,7 +465,475 @@ function mountShell(shellEl, options = {}) {
 
   const loadGraph = () => renderer.loadGraph(graphUrl, currentParams());
 
-  consanguinityDeg.addEventListener('change', () => {
+  const openPanel = () => shellEl.classList.add('itree-fs--panel-open');
+  const closePanel = () => shellEl.classList.remove('itree-fs--panel-open');
+
+  // Breadcrumbs + arrow state reflect the trail. Long trails scroll to the end.
+  const renderCrumbs = () => {
+    if (!crumbsEl) {
+      return;
+    }
+    let html = '';
+    trail.forEach((entry, i) => {
+      if (i > 0) {
+        html += '<span class="itree-crumb__sep" aria-hidden="true">›</span>';
+      }
+      const cls = i === pos ? 'itree-crumb itree-crumb--current' : 'itree-crumb';
+      const cur = i === pos ? ' aria-current="true"' : '';
+      html += `<button type="button" class="${cls}" data-itree-crumb="${i}"${cur}>${escapeHtml(entry.label || '—')}</button>`;
+    });
+    crumbsEl.innerHTML = html;
+    crumbsEl.scrollLeft = crumbsEl.scrollWidth;
+  };
+
+  const updateNavUi = () => {
+    if (backBtn) {
+      backBtn.disabled = pos <= 0;
+    }
+    if (forwardBtn) {
+      forwardBtn.disabled = pos >= trail.length - 1;
+    }
+    renderCrumbs();
+  };
+
+  // Fetch (or reuse) one individual's detail and paint the panel. Aborts any
+  // previous in-flight request; ignores a late response for a stale selection.
+  const loadDetail = (xref) => {
+    if (!panelBody || !detailUrl) {
+      return;
+    }
+
+    const url = new URL(detailUrl, window.location.origin);
+    url.searchParams.set('xref', xref);
+    const key = url.toString();
+
+    if (DETAIL_CACHE.has(key)) {
+      const cached = DETAIL_CACHE.get(key);
+      currentMedia = cached.media || [];
+      panelBody.innerHTML = renderPanelDetail(cached, isEs);
+      return;
+    }
+
+    panelBody.innerHTML = panelSkeletonHtml();
+
+    if (detailController) {
+      detailController.abort();
+    }
+    detailController = ('AbortController' in window) ? new AbortController() : null;
+
+    const init = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+    if (detailController) {
+      init.signal = detailController.signal;
+    }
+
+    fetch(key, init)
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        return response.json();
+      })
+      .then((detail) => {
+        cacheDetail(key, detail);
+        if (currentXref === xref) {
+          currentMedia = detail.media || [];
+          panelBody.innerHTML = renderPanelDetail(detail, isEs);
+        }
+      })
+      .catch((error) => {
+        if (error.name === 'AbortError' || currentXref !== xref) {
+          return;
+        }
+        panelBody.innerHTML = `<p class="itree-panel__restricted">${escapeHtml(panelLabels(isEs).error)}</p>`;
+      });
+  };
+
+  // Single entry point for navigation, used by both an SVG node click and a
+  // relative row in the panel. Re-roots the graph on a new person (async, the
+  // old tree stays until the new one arrives) and loads their detail.
+  const selectIndividual = (xref, label) => {
+    if (!xref) {
+      return;
+    }
+
+    const changed = xref !== currentXref;
+    currentXref = xref;
+
+    if (changed) {
+      if (label && rootLabelEl) {
+        rootLabelEl.textContent = label;
+      }
+      renderer.setSelectedXref(xref);
+      loadGraph().then(() => {
+        renderer.setSelectedXref(xref);
+        renderer.centerOnRoot();
+      });
+    } else {
+      renderer.setSelectedXref(xref);
+    }
+
+    // Record a genuinely new root as a history entry (unless we are replaying a
+    // popstate). pushState after a Back discards the stale forward stack, so the
+    // trail and the browser history stay in lockstep.
+    if (!suppressHistory && changed && canHistory) {
+      trail = trail.slice(0, pos + 1);
+      trail.push({ xref, label: label || xref });
+      pos = trail.length - 1;
+      try {
+        window.history.pushState({ itreeNav: true, pos }, '');
+      } catch (err) {
+        // History unavailable; the in-bar controls still work off `trail`.
+      }
+    }
+    updateNavUi();
+
+    loadDetail(xref);
+    if (!panelUserCollapsed) {
+      openPanel();
+    }
+  };
+
+  renderer.onSelect = (node) => selectIndividual(node.id, node.label);
+
+  // Jump to a trail position (used by popstate replay and, when history is
+  // unavailable, by the arrows/breadcrumbs directly). Never pushes a new entry.
+  const goToPos = (n) => {
+    if (n < 0 || n >= trail.length) {
+      return;
+    }
+    pos = n;
+    const entry = trail[n];
+    suppressHistory = true;
+    selectIndividual(entry.xref, entry.label);
+    suppressHistory = false;
+    updateNavUi();
+  };
+
+  const onNavPop = (e) => {
+    const st = e.state;
+    if (st && st.itreeNav) {
+      goToPos(st.pos);
+    } else if (st && st.itreeModal) {
+      // The overlay boundary entry stands for the root (position 0).
+      goToPos(0);
+    } else if (!onClose) {
+      // Standalone page: the base entry is the root; in an overlay the modal
+      // owner's own popstate handler performs the close.
+      goToPos(0);
+    }
+  };
+  if (canHistory) {
+    window.addEventListener('popstate', onNavPop);
+  }
+
+  const navBack = () => (canHistory ? window.history.back() : goToPos(pos - 1));
+  const navForward = () => (canHistory ? window.history.forward() : goToPos(pos + 1));
+
+  if (backBtn) {
+    backBtn.addEventListener('click', navBack);
+  }
+  if (forwardBtn) {
+    forwardBtn.addEventListener('click', navForward);
+  }
+  if (crumbsEl) {
+    crumbsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-itree-crumb]');
+      if (!btn) {
+        return;
+      }
+      const i = parseInt(btn.getAttribute('data-itree-crumb'), 10);
+      if (Number.isNaN(i) || i === pos) {
+        return;
+      }
+      if (canHistory) {
+        window.history.go(i - pos);
+      } else {
+        goToPos(i);
+      }
+    });
+  }
+
+  const flashShare = () => {
+    if (!shareBtn) {
+      return;
+    }
+    shareBtn.classList.add('itree-fs__btn--ok');
+    shareBtn.setAttribute('title', isEs ? '¡Enlace copiado!' : 'Link copied!');
+    window.setTimeout(() => {
+      shareBtn.classList.remove('itree-fs__btn--ok');
+      shareBtn.setAttribute('title', isEs ? 'Copiar enlace' : 'Copy link');
+    }, 1600);
+  };
+
+  const fallbackCopy = (text) => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'absolute';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      flashShare();
+    } catch (err) {
+      // Clipboard unavailable; nothing else we can do.
+    }
+  };
+
+  if (shareBtn && treeUrl) {
+    shareBtn.addEventListener('click', () => {
+      const url = new URL(treeUrl, window.location.origin);
+      url.searchParams.set('xref', currentXref);
+      const link = url.toString();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(flashShare).catch(() => fallbackCopy(link));
+      } else {
+        fallbackCopy(link);
+      }
+    });
+  }
+
+  // ── Name search ──────────────────────────────────────────────────
+  // Debounced lookup against the Search endpoint (matches given names and
+  // surnames server-side). Selecting a result re-roots the tree like any node.
+  let searchController = null;
+  let searchTimer = null;
+  let searchActive = -1;
+
+  const hideSearch = () => {
+    if (searchResults) {
+      searchResults.hidden = true;
+      searchResults.innerHTML = '';
+    }
+    searchActive = -1;
+  };
+
+  const renderSearch = (items) => {
+    if (!searchResults) {
+      return;
+    }
+    if (!items.length) {
+      const none = isEs ? 'Sin resultados' : 'No results';
+      searchResults.innerHTML = `<div class="itree-sr__empty">${escapeHtml(none)}</div>`;
+      searchResults.hidden = false;
+      return;
+    }
+    let html = '';
+    items.forEach((p, i) => {
+      const life = p.lifespan ? `<span class="itree-sr__life">${escapeHtml(p.lifespan)}</span>` : '';
+      const dot = `<i class="itree-sr__dot itree-sr__dot--${sexKey(p.sex)}" aria-hidden="true"></i>`;
+      html += `<button type="button" class="itree-sr" role="option" data-xref="${escapeHtml(p.xref)}" data-label="${escapeHtml(p.name)}" data-idx="${i}">${dot}<span class="itree-sr__name">${escapeHtml(p.name)}</span>${life}</button>`;
+    });
+    searchResults.innerHTML = html;
+    searchResults.hidden = false;
+    searchActive = -1;
+  };
+
+  const runSearch = (term) => {
+    if (!searchUrl) {
+      return;
+    }
+    const url = new URL(searchUrl, window.location.origin);
+    url.searchParams.set('q', term);
+    if (searchController) {
+      searchController.abort();
+    }
+    searchController = ('AbortController' in window) ? new AbortController() : null;
+    const init = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+    if (searchController) {
+      init.signal = searchController.signal;
+    }
+    fetch(url.toString(), init)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((items) => renderSearch(Array.isArray(items) ? items : []))
+      .catch((err) => {
+        if (err.name !== 'AbortError') {
+          hideSearch();
+        }
+      });
+  };
+
+  const pickSearch = (xref, label) => {
+    selectIndividual(xref, label);
+    if (searchInput) {
+      searchInput.value = '';
+    }
+    hideSearch();
+  };
+
+  if (searchInput) {
+    searchInput.addEventListener('input', () => {
+      const term = searchInput.value.trim();
+      if (searchTimer) {
+        window.clearTimeout(searchTimer);
+      }
+      if (term.length < 2) {
+        hideSearch();
+        return;
+      }
+      searchTimer = window.setTimeout(() => runSearch(term), 220);
+    });
+
+    searchInput.addEventListener('keydown', (e) => {
+      const opts = searchResults ? [...searchResults.querySelectorAll('.itree-sr')] : [];
+      if (!searchResults || searchResults.hidden || !opts.length) {
+        if (e.key === 'Escape' && searchInput.value) {
+          e.stopPropagation();
+          searchInput.value = '';
+          hideSearch();
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        searchActive = Math.min(searchActive + 1, opts.length - 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        searchActive = Math.max(searchActive - 1, 0);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const el = opts[searchActive] || opts[0];
+        if (el) {
+          pickSearch(el.getAttribute('data-xref'), el.getAttribute('data-label') || '');
+        }
+        return;
+      } else if (e.key === 'Escape') {
+        e.stopPropagation();
+        hideSearch();
+        return;
+      } else {
+        return;
+      }
+      opts.forEach((el, i) => el.classList.toggle('itree-sr--active', i === searchActive));
+    });
+  }
+
+  if (searchResults) {
+    searchResults.addEventListener('click', (e) => {
+      const btn = e.target.closest('.itree-sr[data-xref]');
+      if (!btn) {
+        return;
+      }
+      pickSearch(btn.getAttribute('data-xref'), btn.getAttribute('data-label') || '');
+    });
+  }
+
+  const optionsWrap = shellEl.querySelector('[data-itree-options]');
+  const onDocClick = (e) => {
+    if (searchWrap && !searchWrap.contains(e.target)) {
+      hideSearch();
+    }
+    if (optionsWrap && !optionsWrap.contains(e.target)
+        && shellEl.classList.contains('itree-fs--options-open')) {
+      shellEl.classList.remove('itree-fs--options-open');
+      toggleBtn.setAttribute('aria-expanded', 'false');
+    }
+  };
+  document.addEventListener('click', onDocClick);
+
+  if (panelCollapseBtn) {
+    panelCollapseBtn.addEventListener('click', () => {
+      panelUserCollapsed = true;
+      closePanel();
+    });
+  }
+
+  if (panelOpenBtn) {
+    panelOpenBtn.addEventListener('click', () => {
+      panelUserCollapsed = false;
+      openPanel();
+    });
+  }
+
+  // ── Media lightbox ───────────────────────────────────────────────
+  // A viewer over `currentMedia`; opened from the panel avatar or gallery.
+  let lightboxIndex = 0;
+
+  const lightboxOpen = () => !!(lightbox && !lightbox.hidden);
+
+  const showMedia = (i) => {
+    if (!lightbox || !currentMedia.length) {
+      return;
+    }
+    lightboxIndex = (i + currentMedia.length) % currentMedia.length;
+    const item = currentMedia[lightboxIndex];
+    lightboxImg.src = item.full || item.thumb || '';
+    lightboxImg.alt = item.title || '';
+    if (lightboxCaption) {
+      lightboxCaption.textContent = item.title || '';
+    }
+    const many = currentMedia.length > 1;
+    if (lightboxPrevBtn) {
+      lightboxPrevBtn.style.display = many ? '' : 'none';
+    }
+    if (lightboxNextBtn) {
+      lightboxNextBtn.style.display = many ? '' : 'none';
+    }
+  };
+
+  const openLightbox = (i) => {
+    if (!lightbox || !currentMedia.length) {
+      return;
+    }
+    lightbox.hidden = false;
+    showMedia(i);
+  };
+
+  const closeLightbox = () => {
+    if (!lightbox) {
+      return;
+    }
+    lightbox.hidden = true;
+    lightboxImg.src = '';
+  };
+
+  if (lightboxCloseBtn) {
+    lightboxCloseBtn.addEventListener('click', closeLightbox);
+  }
+  if (lightboxPrevBtn) {
+    lightboxPrevBtn.addEventListener('click', () => showMedia(lightboxIndex - 1));
+  }
+  if (lightboxNextBtn) {
+    lightboxNextBtn.addEventListener('click', () => showMedia(lightboxIndex + 1));
+  }
+  if (lightbox) {
+    lightbox.addEventListener('click', (e) => {
+      if (e.target === lightbox) {
+        closeLightbox();
+      }
+    });
+  }
+
+  if (panel) {
+    panel.addEventListener('click', (e) => {
+      if (e.target.closest('.itree-edit')) {
+        return;
+      }
+      const toggle = e.target.closest('[data-itree-section-toggle]');
+      if (toggle) {
+        const sec = toggle.closest('[data-itree-sec]');
+        const collapsed = sec.classList.toggle('is-collapsed');
+        toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        return;
+      }
+      const media = e.target.closest('[data-itree-media-index]');
+      if (media) {
+        e.preventDefault();
+        openLightbox(parseInt(media.getAttribute('data-itree-media-index'), 10) || 0);
+        return;
+      }
+      const rel = e.target.closest('[data-itree-rel][data-xref]');
+      if (!rel) {
+        return;
+      }
+      e.preventDefault();
+      selectIndividual(rel.getAttribute('data-xref'), rel.getAttribute('data-label') || '');
+    });
+  }
+
+  linkLevel.addEventListener('change', () => {
     updateLevelControlsVisibility();
     loadGraph();
   });
@@ -147,17 +948,67 @@ function mountShell(shellEl, options = {}) {
   zoomInBtn.addEventListener('click', () => renderer.zoomIn());
   zoomOutBtn.addEventListener('click', () => renderer.zoomOut());
 
+  const rootName = () => (rootLabelEl ? rootLabelEl.textContent : '') || 'arbol';
+  if (exportSvgBtn) {
+    exportSvgBtn.addEventListener('click', () => {
+      const out = renderer.buildExportSvg(moduleCss());
+      if (out) {
+        downloadSvg(out.svg, `${safeFilename(rootName())}.svg`);
+      }
+    });
+  }
+  if (exportPngBtn) {
+    exportPngBtn.addEventListener('click', () => {
+      const out = renderer.buildExportSvg(moduleCss());
+      if (out) {
+        downloadPng(out.svg, out.width, out.height, `${safeFilename(rootName())}.png`);
+      }
+    });
+  }
+  if (printBtn) {
+    printBtn.addEventListener('click', () => {
+      renderer.centerOnRoot();
+      window.print();
+    });
+  }
+
   toggleBtn.addEventListener('click', () => {
     const open = shellEl.classList.toggle('itree-fs--options-open');
     toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
 
+  // Closing an overlay unwinds our own history (nav entries + the boundary) in
+  // one hop so the browser Back stack is left clean; the owner's popstate
+  // handler then performs the teardown. Falls back to a direct close.
+  const doClose = () => {
+    if (canHistory && boundaryPushed) {
+      window.history.go(-(pos + 1));
+    } else if (onClose) {
+      onClose();
+    }
+  };
+
   const onKeydown = (e) => {
+    if (lightboxOpen()) {
+      if (e.key === 'Escape') {
+        closeLightbox();
+      } else if (e.key === 'ArrowLeft') {
+        showMedia(lightboxIndex - 1);
+      } else if (e.key === 'ArrowRight') {
+        showMedia(lightboxIndex + 1);
+      }
+      return;
+    }
     if (e.key !== 'Escape') {
       return;
     }
+    if (shellEl.classList.contains('itree-fs--options-open')) {
+      shellEl.classList.remove('itree-fs--options-open');
+      toggleBtn.setAttribute('aria-expanded', 'false');
+      return;
+    }
     if (onClose) {
-      onClose();
+      doClose();
     } else {
       closeBtn.click();
     }
@@ -167,20 +1018,35 @@ function mountShell(shellEl, options = {}) {
   if (onClose) {
     closeBtn.addEventListener('click', (e) => {
       e.preventDefault();
-      onClose();
+      doClose();
     });
   } else {
     // Standalone page: it owns the viewport, so keep the background from scrolling.
     lockScroll();
   }
 
+  // Seed the trail with the root before the first paint so the breadcrumbs and
+  // arrows are correct from the start.
+  const rootLabel = (rootLabelEl && rootLabelEl.textContent.trim()) || '';
+  trail = [{ xref: rootXref, label: rootLabel }];
+  pos = 0;
+
   updateLevelControlsVisibility();
   const ready = loadGraph();
+  // Once the graph is up, select the root: highlights it, loads its detail and
+  // opens the panel (currentXref already equals rootXref, so no graph reload).
+  ready.then(() => selectIndividual(rootXref, ''));
   if (options.onReady) {
     ready.then(options.onReady);
   }
 
-  return () => document.removeEventListener('keydown', onKeydown);
+  return () => {
+    document.removeEventListener('keydown', onKeydown);
+    document.removeEventListener('click', onDocClick);
+    if (canHistory) {
+      window.removeEventListener('popstate', onNavPop);
+    }
+  };
 }
 
 function mountAllShells(root = document) {
@@ -311,33 +1177,37 @@ function openModal(url, fallbackHref) {
     }
 
     let cleanup = NOOP;
+    let popHandler = NOOP;
 
     const performClose = () => {
       if (!activeModal) {
         return;
       }
       activeModal = null;
-      window.removeEventListener('popstate', performClose);
+      window.removeEventListener('popstate', popHandler);
       cleanup();
       shell.remove();
       unlockScroll();
     };
 
-    const requestClose = () => {
-      if (pushed) {
-        window.history.back(); // fires popstate → performClose
-      } else {
-        performClose();
+    // Close only when the user backs out PAST the overlay's own history — its
+    // boundary entry and any in-tree navigation entries. Intermediate pops are
+    // the tree's own Back/Forward, handled inside the shell (see onNavPop).
+    popHandler = (e) => {
+      if (e.state && (e.state.itreeNav || e.state.itreeModal)) {
+        return;
       }
+      performClose();
     };
 
-    window.addEventListener('popstate', performClose);
+    window.addEventListener('popstate', popHandler);
     activeModal = { close: performClose };
-    teardownReal = requestClose;
+    teardownReal = performClose;
 
     // Keep the skeleton up until the graph has actually rendered, then fade it out.
     cleanup = mountShell(shell, {
-      onClose: requestClose,
+      onClose: performClose,
+      boundaryPushed: pushed,
       onReady: () => dismissSkeleton(skeleton),
     });
   };

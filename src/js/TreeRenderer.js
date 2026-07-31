@@ -33,10 +33,21 @@ export default class TreeRenderer {
     this.panX = 0;
     this.panY = 0;
     this.currentGraph = null;
+    this.onSelect = options.onSelect || null;
+    this.selectedXref = null;
+    // Set of xrefs whose outward branch (further from root) is collapsed/hidden.
+    this.collapsed = new Set();
+    this.lastRoot = null;
     this.loading = svgElement.parentElement?.querySelector('[data-loading]');
     this.truncatedNotice = svgElement.parentElement?.querySelector('[data-truncated]');
 
+    const stage = svgElement.parentElement;
+    this.minimap = stage ? stage.querySelector('[data-itree-minimap]') : null;
+    this.minimapSvg = stage ? stage.querySelector('[data-itree-minimap-svg]') : null;
+    this.minimapViewport = null;
+
     this.setupEventHandlers();
+    this.setupMinimap();
   }
 
   /**
@@ -57,7 +68,14 @@ export default class TreeRenderer {
       return Promise.resolve(this.currentGraph);
     }
 
-    this.showLoading(true);
+    // Only block with the spinner on the very first load. On re-navigation the
+    // existing tree stays fully interactive and its cards pulse to signal that
+    // fresh data is on the way, until the new graph swaps in.
+    if (this.currentGraph) {
+      this.setReloading(true);
+    } else {
+      this.showLoading(true);
+    }
 
     return fetch(cacheKey)
       .then((response) => {
@@ -69,12 +87,14 @@ export default class TreeRenderer {
         this.currentGraph = graph;
         this.renderGraph(graph);
         this.showLoading(false);
+        this.setReloading(false);
         return graph;
       })
       .catch((error) => {
         // eslint-disable-next-line no-console
         console.error('Error loading graph:', error);
         this.showLoading(false);
+        this.setReloading(false);
         this.showError('Error loading tree');
         return null;
       });
@@ -89,12 +109,36 @@ export default class TreeRenderer {
       return;
     }
 
+    // A different root means any collapse state from the previous tree is stale.
+    if (graph.root !== this.lastRoot) {
+      this.collapsed = new Set();
+      this.lastRoot = graph.root;
+    }
+
     this.svg.innerHTML = '';
     this.ensureDefs();
 
+    // Lookup used by tap hit-testing to resolve a clicked <g> back to its node.
+    this.nodeById = {};
+    graph.nodes.forEach((node) => {
+      this.nodeById[node.id] = node;
+    });
+
+    // Hierarchy (BFS outward from root over lineage edges) drives collapse: a
+    // node hides everything reachable strictly further from the root through it.
+    this.hierarchy = this.buildHierarchy(graph);
+    const hidden = new Set();
+    this.collapsed.forEach((xref) => this.collectSubtree(xref, hidden));
+    this.hiddenSet = hidden;
+
+    const visibleNodes = graph.nodes.filter((node) => !hidden.has(node.id));
+    const visibleEdges = graph.edges.filter(
+      (edge) => !hidden.has(edge.from) && !hidden.has(edge.to),
+    );
+
     // Group nodes by generation
     const nodesByGen = {};
-    graph.nodes.forEach((node) => {
+    visibleNodes.forEach((node) => {
       if (!nodesByGen[node.generation]) {
         nodesByGen[node.generation] = [];
       }
@@ -105,16 +149,89 @@ export default class TreeRenderer {
     const nodePositions = this.calculatePositions(nodesByGen);
 
     // Draw edges
-    this.drawEdges(graph.edges, nodePositions);
+    this.drawEdges(visibleEdges, nodePositions);
 
     // Draw nodes
-    this.drawNodes(graph.nodes, nodePositions);
+    this.drawNodes(visibleNodes, nodePositions);
+
+    // Draw collapse/expand toggles on branch nodes
+    this.drawToggles(visibleNodes, nodePositions);
 
     // Set viewBox
     this.setViewBox(nodePositions);
 
     this.ensureLegend();
     this.showTruncatedNotice(Boolean(graph.meta && graph.meta.truncated));
+    this.renderMinimap();
+  }
+
+  /**
+   * Build a root-anchored hierarchy: BFS outward from the root over lineage
+   * edges (CHILD/PARENT). Each non-root node gets exactly one inward parent, so
+   * its BFS children are the branch that collapsing it should hide. Spouses of a
+   * node are tracked separately so they hide together with their partner.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  buildHierarchy(graph) {
+    const lineage = {};
+    const spouses = {};
+    graph.nodes.forEach((node) => {
+      lineage[node.id] = [];
+      spouses[node.id] = [];
+    });
+
+    graph.edges.forEach((edge) => {
+      if (lineage[edge.from] === undefined || lineage[edge.to] === undefined) {
+        return;
+      }
+      if (edge.kind === 'CHILD' || edge.kind === 'PARENT') {
+        lineage[edge.from].push(edge.to);
+        lineage[edge.to].push(edge.from);
+      } else if (edge.kind === 'SPOUSE') {
+        spouses[edge.from].push(edge.to);
+        spouses[edge.to].push(edge.from);
+      }
+    });
+
+    const children = {};
+    graph.nodes.forEach((node) => { children[node.id] = []; });
+
+    const { root } = graph;
+    if (lineage[root] !== undefined) {
+      const seen = new Set([root]);
+      const queue = [root];
+      while (queue.length) {
+        const cur = queue.shift();
+        lineage[cur].forEach((nb) => {
+          if (!seen.has(nb)) {
+            seen.add(nb);
+            children[cur].push(nb);
+            queue.push(nb);
+          }
+        });
+      }
+    }
+
+    return { children, spouses };
+  }
+
+  /**
+   * Collect (into `acc`) the outward branch of `xref`: its lineage descendants
+   * in the hierarchy plus the spouses of every hidden node. `xref` stays visible.
+   */
+  collectSubtree(xref, acc) {
+    if (!this.hierarchy) {
+      return;
+    }
+    const { children, spouses } = this.hierarchy;
+    (children[xref] || []).forEach((child) => {
+      if (acc.has(child)) {
+        return;
+      }
+      acc.add(child);
+      (spouses[child] || []).forEach((sp) => acc.add(sp));
+      this.collectSubtree(child, acc);
+    });
   }
 
   /**
@@ -350,14 +467,115 @@ export default class TreeRenderer {
         g.appendChild(badge);
       }
 
-      g.addEventListener('click', () => {
-        if (node.url) {
-          window.location.href = node.url;
+      this.svg.appendChild(g);
+    });
+
+    // Re-apply the selection highlight after a (re)render replaced the nodes.
+    if (this.selectedXref) {
+      this.setSelectedXref(this.selectedXref);
+    }
+  }
+
+  /**
+   * Draw a small ± control on every branch node (a node with an outward
+   * lineage subtree). Collapsed nodes show "+" and a hidden-count badge;
+   * expanded ones show "−". Toggles live outside the node <g> so hit-testing
+   * can distinguish a branch toggle from a node selection.
+   */
+  drawToggles(visibleNodes, nodePositions) {
+    const { nodeSize, cardH } = this.config;
+    const half = nodeSize / 2;
+    const children = this.hierarchy ? this.hierarchy.children : {};
+
+    visibleNodes.forEach((node) => {
+      if (node.id === this.lastRoot) {
+        return;
+      }
+      const kids = children[node.id] || [];
+      const collapsed = this.collapsed.has(node.id);
+      if (kids.length === 0 && !collapsed) {
+        return;
+      }
+
+      const pos = nodePositions[node.id];
+      if (!pos) {
+        return;
+      }
+      const cx = pos.x + half;
+      const cy = pos.y + half;
+      // Place the control on the side pointing away from the root.
+      const outwardTop = node.generation > 0;
+      const ty = outwardTop ? cy - (cardH / 2) : cy + (cardH / 2);
+
+      const g = document.createElementNS(this.svgNS, 'g');
+      g.setAttribute('class', `itree-toggle${collapsed ? ' itree-toggle--collapsed' : ''}`);
+      g.setAttribute('data-toggle-xref', node.id);
+
+      const circle = document.createElementNS(this.svgNS, 'circle');
+      circle.setAttribute('class', 'itree-toggle__bg');
+      circle.setAttribute('cx', String(cx));
+      circle.setAttribute('cy', String(ty));
+      circle.setAttribute('r', '9');
+      g.appendChild(circle);
+
+      const sign = document.createElementNS(this.svgNS, 'text');
+      sign.setAttribute('class', 'itree-toggle__sign');
+      sign.setAttribute('x', String(cx));
+      sign.setAttribute('y', String(ty));
+      sign.setAttribute('text-anchor', 'middle');
+      sign.setAttribute('dominant-baseline', 'central');
+      sign.textContent = collapsed ? '+' : '−';
+      g.appendChild(sign);
+
+      if (collapsed) {
+        const acc = new Set();
+        this.collectSubtree(node.id, acc);
+        const count = acc.size;
+        if (count > 0) {
+          const badge = document.createElementNS(this.svgNS, 'text');
+          badge.setAttribute('class', 'itree-toggle__count');
+          badge.setAttribute('x', String(cx + 13));
+          badge.setAttribute('y', String(ty));
+          badge.setAttribute('text-anchor', 'start');
+          badge.setAttribute('dominant-baseline', 'central');
+          badge.textContent = String(count);
+          g.appendChild(badge);
         }
-      });
+      }
 
       this.svg.appendChild(g);
     });
+  }
+
+  /**
+   * Toggle the collapsed state of a branch node and re-render in place.
+   */
+  toggleCollapse(xref) {
+    if (this.collapsed.has(xref)) {
+      this.collapsed.delete(xref);
+    } else {
+      this.collapsed.add(xref);
+    }
+    if (this.currentGraph) {
+      this.renderGraph(this.currentGraph);
+    }
+  }
+
+  /**
+   * Highlight a single node as selected, clearing any previous selection.
+   */
+  setSelectedXref(xref) {
+    this.selectedXref = xref;
+    this.svg.querySelectorAll('.itree-node--selected').forEach((el) => {
+      el.classList.remove('itree-node--selected');
+    });
+    if (!xref) {
+      return;
+    }
+    const g = this.svg.querySelector(`.itree-node[data-xref="${xref}"]`);
+    if (g) {
+      g.classList.add('itree-node--selected');
+    }
   }
 
   makeTitle(text) {
@@ -471,8 +689,13 @@ export default class TreeRenderer {
       this.updateTransform();
     });
 
-    // Pan by dragging
+    // Pan by dragging. We capture the pointer for smooth panning, which means
+    // the browser's synthetic `click` is delivered to the SVG (the capturing
+    // element) and never reaches the node <g>. So we detect a tap ourselves —
+    // pointer down + up with negligible movement — and hit-test the node under
+    // the cursor to trigger selection.
     let dragging = false;
+    let moved = false;
     let startX = 0;
     let startY = 0;
     let originPanX = 0;
@@ -480,6 +703,7 @@ export default class TreeRenderer {
 
     this.svg.addEventListener('pointerdown', (e) => {
       dragging = true;
+      moved = false;
       startX = e.clientX;
       startY = e.clientY;
       originPanX = this.panX;
@@ -490,18 +714,54 @@ export default class TreeRenderer {
 
     this.svg.addEventListener('pointermove', (e) => {
       if (!dragging) return;
-      this.panX = originPanX + (e.clientX - startX);
-      this.panY = originPanY + (e.clientY - startY);
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        moved = true;
+      }
+      this.panX = originPanX + dx;
+      this.panY = originPanY + dy;
       this.updateTransform();
     });
 
-    const stopDrag = () => {
+    const endPointer = (e) => {
+      if (!dragging) return;
       dragging = false;
       this.svg.classList.remove('itree-dragging');
+      if (e && this.svg.hasPointerCapture && this.svg.hasPointerCapture(e.pointerId)) {
+        this.svg.releasePointerCapture(e.pointerId);
+      }
+      if (!moved && e) {
+        this.handleTap(e.clientX, e.clientY);
+      }
     };
 
-    this.svg.addEventListener('pointerup', stopDrag);
-    this.svg.addEventListener('pointerleave', stopDrag);
+    this.svg.addEventListener('pointerup', endPointer);
+    this.svg.addEventListener('pointercancel', endPointer);
+  }
+
+  /**
+   * Resolve the node under a screen point and trigger selection (falling back to
+   * the legacy URL navigation when no onSelect handler is set).
+   */
+  handleTap(clientX, clientY) {
+    const el = document.elementFromPoint(clientX, clientY);
+    // A branch toggle takes precedence over selecting the node beneath it.
+    const toggle = el && el.closest ? el.closest('.itree-toggle') : null;
+    if (toggle) {
+      this.toggleCollapse(toggle.getAttribute('data-toggle-xref'));
+      return;
+    }
+    const g = el && el.closest ? el.closest('.itree-node') : null;
+    if (!g) return;
+    const xref = g.getAttribute('data-xref');
+    const node = this.nodeById ? this.nodeById[xref] : null;
+    if (!node) return;
+    if (this.onSelect) {
+      this.onSelect(node);
+    } else if (node.url) {
+      window.location.href = node.url;
+    }
   }
 
   /**
@@ -509,6 +769,7 @@ export default class TreeRenderer {
    */
   updateTransform() {
     this.svg.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.scale})`;
+    this.updateMinimapViewport();
   }
 
   /**
@@ -538,11 +799,201 @@ export default class TreeRenderer {
   }
 
   /**
+   * Serialize the current tree as a standalone SVG string, framed by its
+   * viewBox (independent of the live pan/zoom) with `cssText` embedded so it
+   * keeps its styling and a solid background so a rasterized PNG is not
+   * transparent. Returns { svg, width, height } or null when nothing rendered.
+   */
+  buildExportSvg(cssText) {
+    const vb = this.svg.getAttribute('viewBox');
+    if (!vb) {
+      return null;
+    }
+    const parts = vb.split(/\s+/).map(Number);
+    const [minX, minY, width, height] = parts;
+
+    const clone = this.svg.cloneNode(true);
+    clone.removeAttribute('style');
+    clone.setAttribute('xmlns', this.svgNS);
+    clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+    clone.setAttribute('width', String(width));
+    clone.setAttribute('height', String(height));
+
+    const bg = document.createElementNS(this.svgNS, 'rect');
+    bg.setAttribute('x', String(minX));
+    bg.setAttribute('y', String(minY));
+    bg.setAttribute('width', String(width));
+    bg.setAttribute('height', String(height));
+    bg.setAttribute('fill', '#f4f1ea');
+    clone.insertBefore(bg, clone.firstChild);
+
+    if (cssText) {
+      const style = document.createElementNS(this.svgNS, 'style');
+      style.textContent = cssText;
+      clone.insertBefore(style, clone.firstChild);
+    }
+
+    const xml = new XMLSerializer().serializeToString(clone);
+    return { svg: `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`, width, height };
+  }
+
+  /**
+   * Bind the minimap: a click (or drag) recenters the main view on the mapped
+   * content point. Coordinates are read through the minimap's own CTM, which is
+   * reliable because the minimap SVG carries a viewBox but no CSS transform.
+   */
+  setupMinimap() {
+    if (!this.minimapSvg) {
+      return;
+    }
+    const recenter = (e) => {
+      const ctm = this.minimapSvg.getScreenCTM();
+      if (!ctm) {
+        return;
+      }
+      const pt = this.minimapSvg.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const c = pt.matrixTransform(ctm.inverse());
+      this.centerOnContent(c.x, c.y);
+    };
+    let dragging = false;
+    this.minimapSvg.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      this.minimapSvg.setPointerCapture(e.pointerId);
+      recenter(e);
+    });
+    this.minimapSvg.addEventListener('pointermove', (e) => {
+      if (dragging) {
+        recenter(e);
+      }
+    });
+    const stop = (e) => {
+      dragging = false;
+      if (this.minimapSvg.hasPointerCapture(e.pointerId)) {
+        this.minimapSvg.releasePointerCapture(e.pointerId);
+      }
+    };
+    this.minimapSvg.addEventListener('pointerup', stop);
+    this.minimapSvg.addEventListener('pointercancel', stop);
+
+    window.addEventListener('resize', () => this.updateMinimapViewport());
+  }
+
+  /**
+   * Mirror the rendered tree into the minimap: same viewBox, a lightweight clone
+   * of the content (drop the shadow filter and the toggles), plus the viewport
+   * rectangle drawn in content units so it lines up with the clone.
+   */
+  renderMinimap() {
+    if (!this.minimapSvg) {
+      return;
+    }
+    const vb = this.svg.getAttribute('viewBox');
+    if (!vb) {
+      this.minimap.style.display = 'none';
+      return;
+    }
+    this.minimap.style.display = '';
+    this.minimapSvg.setAttribute('viewBox', vb);
+    this.minimapSvg.innerHTML = '';
+
+    Array.from(this.svg.childNodes).forEach((child) => {
+      if (child.nodeType !== 1 || child.tagName === 'defs' || child.classList.contains('itree-toggle')) {
+        return;
+      }
+      const clone = child.cloneNode(true);
+      clone.removeAttribute('filter');
+      this.minimapSvg.appendChild(clone);
+    });
+
+    const vp = document.createElementNS(this.svgNS, 'rect');
+    vp.setAttribute('class', 'itree-minimap__viewport');
+    this.minimapSvg.appendChild(vp);
+    this.minimapViewport = vp;
+
+    this.updateMinimapViewport();
+  }
+
+  /**
+   * Geometry mapping content units ↔ the (untransformed) SVG box: the base
+   * "meet" fit scale s0 and the centering offsets. Returns null when unsizable.
+   */
+  viewGeometry() {
+    const vb = this.svg.getAttribute('viewBox');
+    const sw = this.svg.clientWidth;
+    const sh = this.svg.clientHeight;
+    if (!vb || !sw || !sh) {
+      return null;
+    }
+    const [minX, minY, w, h] = vb.split(/\s+/).map(Number);
+    const s0 = Math.min(sw / w, sh / h);
+    return {
+      minX, minY, w, h, sw, sh, s0, offsetX: (sw - w * s0) / 2, offsetY: (sh - h * s0) / 2,
+    };
+  }
+
+  /**
+   * Position the minimap viewport rectangle to match the content region the main
+   * stage currently shows, derived by inverting the center-origin CSS transform.
+   */
+  updateMinimapViewport() {
+    if (!this.minimapViewport) {
+      return;
+    }
+    const g = this.viewGeometry();
+    if (!g) {
+      return;
+    }
+    const toContentX = (sx) => {
+      const px = (sx - g.sw / 2 - this.panX) / this.scale + g.sw / 2;
+      return g.minX + (px - g.offsetX) / g.s0;
+    };
+    const toContentY = (sy) => {
+      const py = (sy - g.sh / 2 - this.panY) / this.scale + g.sh / 2;
+      return g.minY + (py - g.offsetY) / g.s0;
+    };
+    const cx0 = toContentX(0);
+    const cy0 = toContentY(0);
+    const cx1 = toContentX(g.sw);
+    const cy1 = toContentY(g.sh);
+    this.minimapViewport.setAttribute('x', String(cx0));
+    this.minimapViewport.setAttribute('y', String(cy0));
+    this.minimapViewport.setAttribute('width', String(Math.max(0, cx1 - cx0)));
+    this.minimapViewport.setAttribute('height', String(Math.max(0, cy1 - cy0)));
+  }
+
+  /**
+   * Pan (keeping the current zoom) so a content point sits at the stage center.
+   */
+  centerOnContent(cx, cy) {
+    const g = this.viewGeometry();
+    if (!g) {
+      return;
+    }
+    const px = g.offsetX + (cx - g.minX) * g.s0;
+    const py = g.offsetY + (cy - g.minY) * g.s0;
+    this.panX = this.scale * (g.sw / 2 - px);
+    this.panY = this.scale * (g.sh / 2 - py);
+    this.updateTransform();
+  }
+
+  /**
    * Show loading indicator
    */
   showLoading(show) {
     if (this.loading) {
       this.loading.style.display = show ? 'block' : 'none';
+    }
+  }
+
+  // Non-blocking "fetching" hint used on re-navigation: the current cards keep
+  // their place and gently pulse while the next graph loads (see the
+  // .itree-fs--reloading rules in the SCSS).
+  setReloading(on) {
+    const stage = this.svg.parentElement;
+    if (stage) {
+      stage.classList.toggle('itree-fs--reloading', on);
     }
   }
 
