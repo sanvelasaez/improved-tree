@@ -303,7 +303,14 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__options {
     position: relative;
     flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
   }
+
+  // Refresh keeps the round toggle shape but spins its icon on hover.
+  [data-itree-refresh] svg { transition: transform 0.4s ease; }
+  [data-itree-refresh]:hover svg { transform: rotate(-180deg); }
 
   &__toggle {
     display: grid;
@@ -429,6 +436,107 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     flex: 0 0 auto;
     display: inline-flex;
     gap: 0.3rem;
+  }
+
+  // ── Brand: close cross + tree title (far left) ─────────────────
+  &__brand {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    min-width: 0;
+    margin-right: auto; // push search/legend/options to the far right
+  }
+
+  &__brand-title {
+    font-family: $serif;
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: $brass-strong;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: min(22ch, 20vw);
+
+    @media (max-width: 720px) { display: none; }
+  }
+
+  // ── History helm: centred back · name · forward ────────────────
+  // Absolutely centred in the viewport (independent of the brand/right
+  // cluster widths); the arrows flank the current person's fixed-width name.
+  &__helm {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.85rem;
+    max-width: 46vw;
+
+    .itree-fs__navbtn {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+    }
+
+    .itree-fs__root {
+      flex: 0 0 auto;
+      text-align: center;
+      width: clamp(160px, 24vw, 300px); // fixed size: most names fit, long ones ellipsise
+    }
+  }
+
+  // ── Legend button + popover (info "i", next to the gear) ───────
+  &__legend {
+    position: relative;
+    flex: 0 0 auto;
+  }
+
+  &__legend-toggle {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    color: #e6ebf1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 50%;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+
+    &:hover,
+    &:focus-visible,
+    &[aria-expanded='true'] {
+      color: $brass-strong;
+      border-color: rgba(217, 164, 65, 0.55);
+    }
+  }
+
+  &__legend-pop {
+    position: absolute;
+    top: calc(100% + 10px);
+    right: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: max-content;
+    max-width: min(280px, 90vw);
+    padding: 0.85rem 1rem;
+    background: rgba(15, 20, 27, 0.96);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+    font-size: 0.78rem;
+    color: #c4cdda;
+
+    &[hidden] {
+      display: none;
+    }
   }
 
   &__navbtn {
@@ -784,10 +892,18 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     color: #93a1b0;
   }
 
-  &__record {
+  // Action row: record link + share, side by side under the header.
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+  }
+
+  &__action {
     display: inline-flex;
     align-items: center;
-    margin-bottom: 1rem;
+    gap: 0.35rem;
     padding: 0.4rem 0.85rem;
     font-size: 0.8rem;
     font-weight: 600;
@@ -796,6 +912,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     background: transparent;
     border: 1px solid rgba(217, 164, 65, 0.5);
     border-radius: 999px;
+    cursor: pointer;
     transition: background 0.15s ease, color 0.15s ease;
 
     &:hover,
@@ -1073,6 +1190,24 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__life {
     flex: 0 0 auto;
     font-size: 0.78rem;
+    color: #8a97a5;
+  }
+}
+
+// Role sub-groups inside the unified "Familia directa" dropdown: each role
+// (parents/spouses/children/siblings) keeps its own quiet subtitle.
+.itree-rel-group {
+  & + & {
+    margin-top: 0.5rem;
+  }
+
+  &__label {
+    display: block;
+    margin: 0 0 0.15rem 0.5rem;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
     color: #8a97a5;
   }
 }
@@ -1363,11 +1498,12 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 //  SVG nodes, edges and legend (shared by the stage)
 // ════════════════════════════════════════════════════════════════
 
-// Sex palette: soft tinted card + stronger accent bar
+// Sex palette: a warm parchment wash on the card (so cards belong to the
+// dark-brass heirloom chrome, not a pale bureaucratic form) + a stronger spine.
 $sex-colors: (
-  'M': (#e9f1fb, #3b6ea5),
-  'F': (#fbeaf2, #b5487a),
-  'U': (#eef1f4, #7a8896),
+  'M': (#eef3f8, #3b6ea5),
+  'F': (#f8ecf0, #b5487a),
+  'U': (#f3efe7, #7a8896),
 );
 
 // ── Re-navigation hint ─────────────────────────────────────────────────
@@ -1402,22 +1538,32 @@ $sex-colors: (
 .itree-node {
   cursor: pointer;
 
+  // Cards read as small engraved ledger plaques: warm parchment base, a fine
+  // brass hairline (echoing the bar) and the rounded sex "spine" on the left.
   .itree-card {
-    fill: #ffffff;
-    stroke: #d5dde6;
+    fill: #f7f3ea;
+    stroke: #cbb587;
     stroke-width: 1;
-    transition: stroke 0.15s ease, transform 0.15s ease;
+    transition: stroke 0.15s ease, stroke-width 0.15s ease;
   }
 
+  // Name set in the same serif as the bar's headline — the plaque's engraving.
   .itree-name {
-    font-size: 13px;
+    font-family: $serif;
+    font-size: 13.5px;
     font-weight: 600;
-    fill: #1f2d3d;
+    fill: #22303f;
   }
 
   .itree-dates {
-    font-size: 11px;
-    fill: #5b6b7b;
+    font-size: 10.5px;
+    letter-spacing: 0.03em;
+    fill: #6a7583;
+  }
+
+  .itree-accent {
+    // A touch of translucency lets the parchment warm the spine.
+    opacity: 0.92;
   }
 
   .itree-name,
@@ -1427,10 +1573,43 @@ $sex-colors: (
     user-select: none;
   }
 
+  // Portrait slot: always-present well, silhouette placeholder, hairline ring.
+  .itree-photo-well {
+    fill: rgba(23, 40, 58, 0.06);
+  }
+
+  .itree-photo-placeholder circle {
+    fill: rgba(90, 108, 126, 0.28);
+  }
+
   .itree-photo-ring {
     fill: none;
-    stroke: rgba(0, 0, 0, 0.12);
-    stroke-width: 1;
+    stroke: rgba(120, 96, 40, 0.28);
+    stroke-width: 1.25;
+  }
+
+  // Camera-to-upload button covering the slot, revealed on card hover.
+  .itree-card-photo {
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+
+    &__bg {
+      fill: rgba(10, 20, 30, 0.55);
+    }
+
+    &__icon {
+      fill: none;
+      stroke: #fff;
+      stroke-width: 1.4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  }
+
+  &:hover .itree-card-photo,
+  .itree-card-photo:focus-visible {
+    opacity: 1;
   }
 
   .itree-implex-badge {
@@ -1451,35 +1630,69 @@ $sex-colors: (
     }
   }
 
-  // Focus person
-  &--root {
-    .itree-card {
-      stroke: $brass;
-      stroke-width: 2.5;
-      filter: drop-shadow(0 0 6px rgba(224, 164, 25, 0.55));
-    }
-
-    .itree-name {
-      fill: #17324b;
-    }
-  }
+  // Focus person (root of the entry). No styling: the entry person is not the
+  // marker — the selected (currently focused) card is, so they never desync.
 
   &--limited .itree-card {
     stroke-dasharray: 4 3;
     opacity: 0.9;
   }
 
-  // Currently selected person (the panel's subject). Composes with --root; on a
-  // re-root they coincide, but the ring also marks a selection before re-centring.
+  // Currently selected person (the panel's subject, i.e. the "principal") — the
+  // sole highlight. Same size as the rest so it never hides the spouse link; it
+  // is set apart by a golden border and a shadow that slowly breathes in and out.
   &--selected .itree-card {
     stroke: $brass-strong;
-    stroke-width: 2.5;
+    stroke-width: 2.75;
+    animation: itree-pulse 2.6s ease-in-out infinite;
   }
 
   &:hover {
     .itree-card {
       stroke: #17324b;
       stroke-width: 2;
+    }
+  }
+
+  // Phantom spouse: an unknown partner inferred from shared children. Drawn as a
+  // hollow, dashed plaque so it reads as "not yet a record".
+  &--phantom {
+    .itree-card {
+      fill: rgba(247, 243, 234, 0.4);
+      stroke: #b0a37f;
+      stroke-dasharray: 5 4;
+      stroke-width: 1.2;
+    }
+
+    .itree-name {
+      fill: #8a7f6a;
+      font-style: italic;
+    }
+  }
+
+  // Create-individual button on phantom cards — a brass "+" seal at the foot.
+  .itree-card-create {
+    cursor: pointer;
+
+    &__bg {
+      fill: $brass;
+      stroke: #12283b;
+      stroke-width: 1.2;
+      transition: fill 0.12s ease;
+    }
+
+    &__sign {
+      fill: #12283b;
+      font-family: $serif;
+      font-size: 16px;
+      font-weight: 700;
+      text-anchor: middle;
+      dominant-baseline: central;
+      pointer-events: none;
+    }
+
+    &:hover .itree-card-create__bg {
+      fill: $brass-strong;
     }
   }
 }
@@ -1532,8 +1745,29 @@ $sex-colors: (
 }
 
 // Edges
+// Slow "breathing" glow that marks the focused principal without resizing it.
+@keyframes itree-pulse {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 2px rgba(224, 164, 25, 0.2));
+  }
+
+  50% {
+    filter: drop-shadow(0 0 11px rgba(224, 164, 25, 0.8));
+  }
+}
+
+// Respect users who prefer less motion: keep a gentle static glow instead.
+@media (prefers-reduced-motion: reduce) {
+  .itree-node--selected .itree-card {
+    animation: none;
+    filter: drop-shadow(0 0 7px rgba(224, 164, 25, 0.55));
+  }
+}
+
 .itree-edge {
   fill: none;
+  transition: stroke 0.15s ease, stroke-width 0.15s ease;
 
   &--lineage {
     stroke: #9fb0c3;
@@ -1549,6 +1783,23 @@ $sex-colors: (
     stroke: #9fb0c3;
     stroke-width: 1.4;
     stroke-dasharray: 5 4;
+  }
+
+  // Hover: barely thicker and a warm golden tone, to trace a relationship.
+  &:hover {
+    stroke: $brass-strong;
+    stroke-width: 3;
+  }
+}
+
+// Marriage rings glyph, centred above each couple bar.
+.itree-rings {
+  pointer-events: none;
+
+  circle {
+    fill: none;
+    stroke: #e8b962;
+    stroke-width: 1.5;
   }
 }
 
@@ -1584,7 +1835,14 @@ $sex-colors: (
 
     &--M { background: #e9f1fb; border: 2px solid #3b6ea5; }
     &--F { background: #fbeaf2; border: 2px solid #b5487a; }
-    &--root { background: #fff; border: 2px solid #{$brass}; }
+
+    // The principal is marked by a golden border + breathing glow. Mirror it in
+    // the legend as a neutral chip ringed in brass with a soft glow.
+    &--root {
+      background: #f3f6f9;
+      border: 2px solid $brass-strong;
+      box-shadow: 0 0 5px rgba(224, 164, 25, 0.7);
+    }
   }
 
   &__line {
@@ -1639,6 +1897,34 @@ $sex-colors: (
   }
 }
 
+// Transient toast (e.g. "link copied") — centred over the stage foot.
+.itree-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  z-index: 40;
+  padding: 0.5rem 1rem;
+  font-size: 0.82rem;
+  color: #f4ecda;
+  background: rgba(15, 20, 27, 0.94);
+  border: 1px solid rgba(217, 164, 65, 0.45);
+  border-radius: 999px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, 8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+
+  &--show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: opacity 0.18s ease;
+  }
+}
+
 // Print — drop the chrome, show the tree
 @media print {
   .itree-fs {
@@ -1650,6 +1936,8 @@ $sex-colors: (
   .itree-fs__bar,
   .itree-fs__zoom,
   .itree-legend,
+  .itree-fs__legend-pop,
+  .itree-toast,
   .itree-minimap,
   .itree-panel,
   .itree-panel__open,

@@ -175,24 +175,28 @@ function panelLabels(isEs) {
   if (isEs) {
     return {
       record: 'Abrir ficha completa',
+      share: 'Compartir enlace',
       restricted: 'Información restringida por privacidad.',
       error: 'No se pudo cargar la información.',
       gallery: 'Galería',
       viewPhoto: 'Ampliar foto',
       timeline: 'Línea de tiempo',
       moreInfo: 'Más información',
+      family: 'Familia directa',
       edit: 'Editar',
       add: 'Añadir',
     };
   }
   return {
     record: 'Open full record',
+    share: 'Share link',
     restricted: 'Information restricted for privacy.',
     error: 'Could not load information.',
     gallery: 'Gallery',
     viewPhoto: 'Enlarge photo',
     timeline: 'Timeline',
     moreInfo: 'More information',
+    family: 'Direct family',
     edit: 'Edit',
     add: 'Add',
   };
@@ -261,7 +265,6 @@ function renderRelative(p) {
 function renderPanelDetail(detail, isEs) {
   const labels = panelLabels(isEs);
   const name = escapeHtml(detail.name || '?');
-  const life = detail.lifespan ? `<span class="itree-panel__life">${escapeHtml(detail.lifespan)}</span>` : '';
   const media = detail.media || [];
   let avatar;
   if (detail.thumbnail && media.length) {
@@ -276,29 +279,30 @@ function renderPanelDetail(detail, isEs) {
     + `<div class="itree-panel__head">${
       avatar
     }<div class="itree-panel__heads">`
-    + `<h2 class="itree-panel__name">${name}</h2>${
-      life
-    }</div></div>`;
+    + `<h2 class="itree-panel__name">${name}</h2>`
+    + '</div></div>';
 
+  // Action row: open the full webtrees record + share a deep-link to this person
+  // (the old per-card copy button moved here; for now it just copies the URL,
+  // but it can grow other share actions later).
+  const actions = [];
   if (detail.url) {
-    html += `<a class="itree-panel__record" href="${escapeHtml(detail.url)}" target="_blank" rel="noopener">${escapeHtml(labels.record)}</a>`;
+    actions.push(`<a class="itree-panel__action itree-panel__record" href="${escapeHtml(detail.url)}" target="_blank" rel="noopener">${escapeHtml(labels.record)}</a>`);
   }
+  actions.push('<button type="button" class="itree-panel__action itree-panel__share" data-itree-share>'
+    + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle>'
+    + '<path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"></path></svg>'
+    + `<span>${escapeHtml(labels.share)}</span></button>`);
+  html += `<div class="itree-panel__actions">${actions.join('')}</div>`;
 
   if (detail.canShow === false) {
     html += `<p class="itree-panel__restricted">${escapeHtml(labels.restricted)}</p>`;
     return html;
   }
 
-  if (detail.facts && detail.facts.length) {
-    html += '<ul class="itree-panel__facts">';
-    detail.facts.forEach((f) => {
-      const value = f.value ? `<span class="itree-fact__value">${escapeHtml(f.value)}</span>` : '';
-      const place = f.place ? `<span class="itree-fact__place">${escapeHtml(f.place)}</span>` : '';
-      const pencil = editLink(f.editUrl, labels.edit, false);
-      html += `<li class="itree-fact"><span class="itree-fact__label">${escapeHtml(f.label)}</span>${value}${place}${pencil}</li>`;
-    });
-    html += '</ul>';
-  }
+  // (The standalone dates/facts list was removed: those dated events are already
+  // shown, richer, in the timeline section below.)
 
   if (detail.timeline && detail.timeline.length) {
     let body = '<ul class="itree-tl">';
@@ -333,17 +337,23 @@ function renderPanelDetail(detail, isEs) {
     html += sectionHtml(labels.gallery, body, null, null);
   }
 
+  // All family roles (parents / spouses / children / siblings) live under a
+  // single "Familia directa" section; each role is only a subtitle inside it,
+  // instead of every role being its own separate dropdown.
+  let familyBody = '';
   (detail.groups || []).forEach((group) => {
     if (!group.people || !group.people.length) {
       return;
     }
-    let body = '<ul class="itree-panel__rel-list">';
+    familyBody += `<div class="itree-rel-group"><span class="itree-rel-group__label">${escapeHtml(group.label)}</span>`;
+    let list = '<ul class="itree-panel__rel-list">';
     group.people.forEach((p) => {
-      body += renderRelative(p);
+      list += renderRelative(p);
     });
-    body += '</ul>';
-    html += sectionHtml(group.label, body, null, null);
+    list += '</ul>';
+    familyBody += `${list}</div>`;
   });
+  html += sectionHtml(labels.family, familyBody, null, null);
 
   return html;
 }
@@ -380,17 +390,20 @@ function mountShell(shellEl, options = {}) {
   const ancestorDepth = shellEl.querySelector('[data-itree-ancestor-depth]');
   const descendantDepth = shellEl.querySelector('[data-itree-descendant-depth]');
   const includeSiblings = shellEl.querySelector('[data-itree-include-siblings]');
-  const includeSpouses = shellEl.querySelector('[data-itree-include-spouses]');
   const showPhotos = shellEl.querySelector('[data-itree-show-photos]');
   const refreshBtn = shellEl.querySelector('[data-itree-refresh]');
   const exportPngBtn = shellEl.querySelector('[data-itree-export-png]');
   const exportSvgBtn = shellEl.querySelector('[data-itree-export-svg]');
   const printBtn = shellEl.querySelector('[data-itree-print]');
-  const centerBtn = shellEl.querySelector('[data-itree-center]');
+  const fullscreenBtn = shellEl.querySelector('[data-itree-fullscreen]');
   const zoomInBtn = shellEl.querySelector('[data-itree-zoom-in]');
   const zoomOutBtn = shellEl.querySelector('[data-itree-zoom-out]');
   const toggleBtn = shellEl.querySelector('[data-itree-toggle]');
   const closeBtn = shellEl.querySelector('[data-itree-close]');
+
+  const legendWrap = shellEl.querySelector('[data-itree-legend]');
+  const legendToggle = shellEl.querySelector('[data-itree-legend-toggle]');
+  const legendPop = shellEl.querySelector('[data-itree-legend-pop]');
 
   const panel = shellEl.querySelector('[data-itree-panel]');
   const panelBody = shellEl.querySelector('[data-itree-panel-body]');
@@ -408,7 +421,6 @@ function mountShell(shellEl, options = {}) {
   const backBtn = shellEl.querySelector('[data-itree-back]');
   const forwardBtn = shellEl.querySelector('[data-itree-forward]');
   const crumbsEl = shellEl.querySelector('[data-itree-crumbs]');
-  const shareBtn = shellEl.querySelector('[data-itree-share]');
   const treeUrl = shellEl.dataset.treeUrl || '';
 
   const searchWrap = shellEl.querySelector('[data-itree-search]');
@@ -448,11 +460,13 @@ function mountShell(shellEl, options = {}) {
     levelControls.style.display = isLinkMode() ? 'none' : '';
   };
 
+  // Spouses are always included now (the toggle was removed): a couple travels
+  // together, so dropping them just fragmented the picture.
   const currentParams = () => {
     const params = {
       xref: currentXref,
       link_level: linkLevel.value,
-      include_spouses: includeSpouses.checked ? '1' : '0',
+      include_spouses: '1',
       show_photos: showPhotos.checked ? '1' : '0',
     };
     if (!isLinkMode()) {
@@ -463,7 +477,86 @@ function mountShell(shellEl, options = {}) {
     return params;
   };
 
-  const loadGraph = () => renderer.loadGraph(graphUrl, currentParams());
+  const paramsFor = (xref) => ({ ...currentParams(), xref });
+
+  // The accumulated ("additive") graph shown on screen. Selecting a person only
+  // ever unions their neighbourhood into this — never removes anyone already
+  // visible. The Refresh button (and any option change) rebuilds it from a
+  // single root. Kept in sync with the renderer's own currentGraph so the
+  // collapse toggles re-render the merged tree, not a stale one.
+  let mergedGraph = null;
+
+  const renderMerged = (graph) => {
+    renderer.currentGraph = graph;
+    renderer.renderGraph(graph);
+  };
+
+  // Union an incoming single-root graph into mergedGraph, shifting the newcomer
+  // vertically so the shared "anchor" node lands on the row it already occupies.
+  // Dedup is by id for nodes/edges/families; existing entries win.
+  const mergeGraph = (incoming, anchorXref) => {
+    if (!mergedGraph) {
+      mergedGraph = incoming;
+      return mergedGraph;
+    }
+    const anchor = mergedGraph.nodes.find((n) => n.id === anchorXref);
+    const inAnchor = incoming.nodes.find((n) => n.id === anchorXref);
+    const shift = anchor && inAnchor ? anchor.generation - inAnchor.generation : 0;
+
+    const nodeIds = new Set(mergedGraph.nodes.map((n) => n.id));
+    incoming.nodes.forEach((n) => {
+      if (nodeIds.has(n.id)) {
+        return;
+      }
+      nodeIds.add(n.id);
+      mergedGraph.nodes.push({ ...n, generation: n.generation + shift, isRoot: false });
+    });
+
+    const edgeIds = new Set(mergedGraph.edges.map((e) => e.id));
+    incoming.edges.forEach((e) => {
+      if (edgeIds.has(e.id)) {
+        return;
+      }
+      edgeIds.add(e.id);
+      mergedGraph.edges.push(e);
+    });
+
+    if (!mergedGraph.families) {
+      mergedGraph.families = [];
+    }
+    const famIds = new Set(mergedGraph.families.map((f) => f.id));
+    (incoming.families || []).forEach((f) => {
+      if (famIds.has(f.id)) {
+        return;
+      }
+      famIds.add(f.id);
+      mergedGraph.families.push(f);
+    });
+
+    return mergedGraph;
+  };
+
+  // Fresh single-root (re-root) load: start, Refresh, or any option change. Resets
+  // the accumulated tree so the selected person becomes the principal again.
+  const loadGraph = () => renderer.loadGraph(graphUrl, currentParams()).then((graph) => {
+    if (graph && renderer.currentGraph === graph) {
+      mergedGraph = graph;
+    }
+    return graph;
+  });
+
+  // Additive expansion around one person: fetch their neighbourhood and union it
+  // into the visible tree without dropping anyone. Returns the merged graph.
+  const expandTo = (xref) => renderer.fetchGraphData(graphUrl, paramsFor(xref)).then((graph) => {
+    if (!graph) {
+      return null;
+    }
+    const root = mergedGraph ? mergedGraph.root : graph.root;
+    const merged = mergeGraph(graph, xref);
+    merged.root = root;
+    renderMerged(merged);
+    return merged;
+  });
 
   const openPanel = () => shellEl.classList.add('itree-fs--panel-open');
   const closePanel = () => shellEl.classList.remove('itree-fs--panel-open');
@@ -559,17 +652,25 @@ function mountShell(shellEl, options = {}) {
     const changed = xref !== currentXref;
     currentXref = xref;
 
+    // The name between the arrows always reflects the selected person.
+    if (label && rootLabelEl) {
+      rootLabelEl.textContent = label;
+    }
+    renderer.setSelectedXref(xref);
+
     if (changed) {
-      if (label && rootLabelEl) {
-        rootLabelEl.textContent = label;
-      }
-      renderer.setSelectedXref(xref);
-      loadGraph().then(() => {
+      // Additive: expand around the new person; nobody already on screen is
+      // dropped. Guard the follow-up against a newer selection winning the race
+      // (fixes the "first tree loaded but second highlighted" glitch).
+      expandTo(xref).then(() => {
+        if (currentXref !== xref) {
+          return;
+        }
         renderer.setSelectedXref(xref);
-        renderer.centerOnRoot();
+        renderer.centerOnNode(xref);
       });
     } else {
-      renderer.setSelectedXref(xref);
+      renderer.centerOnNode(xref);
     }
 
     // Record a genuinely new root as a history entry (unless we are replaying a
@@ -653,15 +754,26 @@ function mountShell(shellEl, options = {}) {
     });
   }
 
-  const flashShare = () => {
-    if (!shareBtn) {
-      return;
+  // Transient toast used to confirm a copied link (the old share button in the
+  // bar is gone; each card now carries its own copy control — see below).
+  let toastEl = null;
+  let toastTimer = null;
+  const showToast = (text) => {
+    const stage = shellEl.querySelector('.itree-fs__stage') || shellEl;
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.className = 'itree-toast';
+      stage.appendChild(toastEl);
     }
-    shareBtn.classList.add('itree-fs__btn--ok');
-    shareBtn.setAttribute('title', isEs ? '¡Enlace copiado!' : 'Link copied!');
-    window.setTimeout(() => {
-      shareBtn.classList.remove('itree-fs__btn--ok');
-      shareBtn.setAttribute('title', isEs ? 'Copiar enlace' : 'Copy link');
+    toastEl.textContent = text;
+    toastEl.classList.add('itree-toast--show');
+    if (toastTimer) {
+      window.clearTimeout(toastTimer);
+    }
+    toastTimer = window.setTimeout(() => {
+      if (toastEl) {
+        toastEl.classList.remove('itree-toast--show');
+      }
     }, 1600);
   };
 
@@ -676,24 +788,39 @@ function mountShell(shellEl, options = {}) {
       ta.select();
       document.execCommand('copy');
       document.body.removeChild(ta);
-      flashShare();
+      showToast(isEs ? '¡Enlace copiado!' : 'Link copied!');
     } catch (err) {
       // Clipboard unavailable; nothing else we can do.
     }
   };
 
-  if (shareBtn && treeUrl) {
-    shareBtn.addEventListener('click', () => {
-      const url = new URL(treeUrl, window.location.origin);
-      url.searchParams.set('xref', currentXref);
-      const link = url.toString();
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(link).then(flashShare).catch(() => fallbackCopy(link));
-      } else {
-        fallbackCopy(link);
-      }
-    });
-  }
+  // Copy a shareable deep-link to one person's tree (used by the per-card button).
+  const copyPersonLink = (xref) => {
+    if (!treeUrl) {
+      return;
+    }
+    const url = new URL(treeUrl, window.location.origin);
+    url.searchParams.set('xref', xref);
+    const link = url.toString();
+    const ok = () => showToast(isEs ? '¡Enlace copiado!' : 'Link copied!');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(ok).catch(() => fallbackCopy(link));
+    } else {
+      fallbackCopy(link);
+    }
+  };
+
+  renderer.onCopyLink = (node) => copyPersonLink(node.id);
+  renderer.onCreate = (node) => {
+    if (node.createUrl) {
+      window.open(node.createUrl, '_blank', 'noopener');
+    }
+  };
+  renderer.onAddMedia = (node) => {
+    if (node.addMediaUrl) {
+      window.open(node.addMediaUrl, '_blank', 'noopener');
+    }
+  };
 
   // ── Name search ──────────────────────────────────────────────────
   // Debounced lookup against the Search endpoint (matches given names and
@@ -820,10 +947,29 @@ function mountShell(shellEl, options = {}) {
     });
   }
 
+  // Legend popover behind the "i" button next to the options gear.
+  const closeLegend = () => {
+    if (legendPop && !legendPop.hidden) {
+      legendPop.hidden = true;
+      legendToggle.setAttribute('aria-expanded', 'false');
+    }
+  };
+  if (legendToggle && legendPop) {
+    legendToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = legendPop.hidden;
+      legendPop.hidden = !open;
+      legendToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  }
+
   const optionsWrap = shellEl.querySelector('[data-itree-options]');
   const onDocClick = (e) => {
     if (searchWrap && !searchWrap.contains(e.target)) {
       hideSearch();
+    }
+    if (legendWrap && !legendWrap.contains(e.target)) {
+      closeLegend();
     }
     if (optionsWrap && !optionsWrap.contains(e.target)
         && shellEl.classList.contains('itree-fs--options-open')) {
@@ -924,6 +1070,12 @@ function mountShell(shellEl, options = {}) {
         openLightbox(parseInt(media.getAttribute('data-itree-media-index'), 10) || 0);
         return;
       }
+      const share = e.target.closest('[data-itree-share]');
+      if (share) {
+        e.preventDefault();
+        copyPersonLink(currentXref);
+        return;
+      }
       const rel = e.target.closest('[data-itree-rel][data-xref]');
       if (!rel) {
         return;
@@ -941,10 +1093,25 @@ function mountShell(shellEl, options = {}) {
   ancestorDepth.addEventListener('change', loadGraph);
   descendantDepth.addEventListener('change', loadGraph);
   includeSiblings.addEventListener('change', loadGraph);
-  includeSpouses.addEventListener('change', loadGraph);
   showPhotos.addEventListener('change', loadGraph);
 
-  centerBtn.addEventListener('click', () => renderer.centerOnRoot());
+  if (fullscreenBtn) {
+    const fsIcon = fullscreenBtn.querySelector('[data-itree-fullscreen-icon]');
+    const enterPath = 'M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3';
+    const exitPath = 'M8 3v3a2 2 0 0 1-2 2H3M16 3v3a2 2 0 0 0 2 2h3M8 21v-3a2 2 0 0 0-2-2H3M16 21v-3a2 2 0 0 1 2-2h3';
+    fullscreenBtn.addEventListener('click', () => {
+      if (document.fullscreenElement) {
+        document.exitFullscreen();
+      } else if (shellEl.requestFullscreen) {
+        shellEl.requestFullscreen();
+      }
+    });
+    document.addEventListener('fullscreenchange', () => {
+      if (fsIcon) {
+        fsIcon.setAttribute('d', document.fullscreenElement ? exitPath : enterPath);
+      }
+    });
+  }
   zoomInBtn.addEventListener('click', () => renderer.zoomIn());
   zoomOutBtn.addEventListener('click', () => renderer.zoomOut());
 
@@ -1031,11 +1198,28 @@ function mountShell(shellEl, options = {}) {
   trail = [{ xref: rootXref, label: rootLabel }];
   pos = 0;
 
+  // After the first tree is on screen, quietly warm the graph cache of every
+  // person shown, staggered so it never competes with foreground work. A later
+  // click on any of them then renders from memory (#31).
+  const prefetchVisible = () => {
+    if (!mergedGraph) {
+      return;
+    }
+    mergedGraph.nodes
+      .filter((n) => !n.phantom && n.id !== currentXref)
+      .forEach((n, i) => {
+        window.setTimeout(() => renderer.prefetchGraph(graphUrl, paramsFor(n.id)), 400 + i * 250);
+      });
+  };
+
   updateLevelControlsVisibility();
   const ready = loadGraph();
   // Once the graph is up, select the root: highlights it, loads its detail and
   // opens the panel (currentXref already equals rootXref, so no graph reload).
-  ready.then(() => selectIndividual(rootXref, ''));
+  ready.then(() => {
+    selectIndividual(rootXref, '');
+    prefetchVisible();
+  });
   if (options.onReady) {
     ready.then(options.onReady);
   }

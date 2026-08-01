@@ -34,7 +34,14 @@ export default class TreeRenderer {
     this.panY = 0;
     this.currentGraph = null;
     this.onSelect = options.onSelect || null;
+    this.onCopyLink = options.onCopyLink || null;
+    this.onCreate = options.onCreate || null;
+    this.onAddMedia = options.onAddMedia || null;
     this.selectedXref = null;
+    // Monotonic token so a slow graph fetch can't overwrite a newer one.
+    this.loadSeq = 0;
+    // Positions from the last render, so the shell can recenter on a node.
+    this.lastPositions = null;
     // Set of xrefs whose outward branch (further from root) is collapsed/hidden.
     this.collapsed = new Set();
     this.lastRoot = null;
@@ -54,18 +61,33 @@ export default class TreeRenderer {
    * Load and render graph from server
    */
   loadGraph(graphUrl, params = {}) {
+    this.loadSeq += 1;
+    const seq = this.loadSeq;
+    return this.fetchGraphData(graphUrl, params).then((graph) => {
+      if (seq !== this.loadSeq || !graph) {
+        return graph;
+      }
+      this.currentGraph = graph;
+      this.renderGraph(graph);
+      return graph;
+    });
+  }
+
+  /**
+   * Fetch a graph (cache-first) WITHOUT rendering it. Returns the raw JSON so the
+   * caller can merge it or render it when it chooses. Manages the loading/reload
+   * hints. On error resolves to null.
+   */
+  fetchGraphData(graphUrl, params = {}) {
     const url = new URL(graphUrl, window.location.origin);
     Object.keys(params).forEach((key) => {
       url.searchParams.set(key, params[key]);
     });
     const cacheKey = url.toString();
 
-    // Cache hit (reopen / repeated option combo): render synchronously, no fetch.
     if (GRAPH_CACHE.has(cacheKey)) {
-      this.currentGraph = GRAPH_CACHE.get(cacheKey);
-      this.renderGraph(this.currentGraph);
       this.showLoading(false);
-      return Promise.resolve(this.currentGraph);
+      return Promise.resolve(GRAPH_CACHE.get(cacheKey));
     }
 
     // Only block with the spinner on the very first load. On re-navigation the
@@ -84,8 +106,6 @@ export default class TreeRenderer {
       })
       .then((graph) => {
         cacheGraph(cacheKey, graph);
-        this.currentGraph = graph;
-        this.renderGraph(graph);
         this.showLoading(false);
         this.setReloading(false);
         return graph;
@@ -95,9 +115,32 @@ export default class TreeRenderer {
         console.error('Error loading graph:', error);
         this.showLoading(false);
         this.setReloading(false);
-        this.showError('Error loading tree');
         return null;
       });
+  }
+
+  /**
+   * Warm the cache for one graph in the background (no spinner, no render), so a
+   * later click on that person renders instantly. Silently ignores failures.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  prefetchGraph(graphUrl, params = {}) {
+    const url = new URL(graphUrl, window.location.origin);
+    Object.keys(params).forEach((key) => {
+      url.searchParams.set(key, params[key]);
+    });
+    const cacheKey = url.toString();
+    if (GRAPH_CACHE.has(cacheKey)) {
+      return Promise.resolve();
+    }
+    return fetch(cacheKey)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((graph) => {
+        if (graph) {
+          cacheGraph(cacheKey, graph);
+        }
+      })
+      .catch(() => {});
   }
 
   /**
@@ -145,11 +188,30 @@ export default class TreeRenderer {
       nodesByGen[node.generation].push(node);
     });
 
+    const families = (graph.families || []).filter(
+      (f) => f.parents.length && f.children.length,
+    );
+
+    // Keep each couple's cards adjacent (and phantom spouses beside their known
+    // partner) so a family junction spans a tidy, local run.
+    this.orderGenerations(nodesByGen, families);
+
     // Calculate positions
     const nodePositions = this.calculatePositions(nodesByGen);
+    this.lastPositions = nodePositions;
 
-    // Draw edges
-    this.drawEdges(visibleEdges, nodePositions);
+    // Family junctions replace the individual child→parent elbows: note the
+    // couple links they subsume so drawEdges doesn't double them up.
+    const couplePairs = new Set();
+    families.forEach((f) => {
+      if (f.parents.length === 2) {
+        couplePairs.add(this.pairKey(f.parents[0], f.parents[1]));
+      }
+    });
+
+    // Draw family junctions first (under the cards), then the remaining edges.
+    this.drawFamilies(families, nodePositions);
+    this.drawEdges(visibleEdges, nodePositions, couplePairs, families.length > 0);
 
     // Draw nodes
     this.drawNodes(visibleNodes, nodePositions);
@@ -160,9 +222,152 @@ export default class TreeRenderer {
     // Set viewBox
     this.setViewBox(nodePositions);
 
-    this.ensureLegend();
     this.showTruncatedNotice(Boolean(graph.meta && graph.meta.truncated));
     this.renderMinimap();
+  }
+
+  /**
+   * Stable order key for an unordered pair of xrefs.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  pairKey(a, b) {
+    return a < b ? `${a}|${b}` : `${b}|${a}`;
+  }
+
+  /**
+   * Reorder each generation in place so that the two parents of every family sit
+   * next to each other — pulling the second parent (often a phantom spouse) to
+   * immediately follow the first. Keeps the rest of the row order intact.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  orderGenerations(nodesByGen, families) {
+    const genOf = {};
+    Object.keys(nodesByGen).forEach((gen) => {
+      nodesByGen[gen].forEach((n) => { genOf[n.id] = gen; });
+    });
+
+    families.forEach((f) => {
+      if (f.parents.length !== 2) {
+        return;
+      }
+      const [a, b] = f.parents;
+      const gen = genOf[a];
+      if (gen === undefined || genOf[b] !== gen) {
+        return;
+      }
+      const row = nodesByGen[gen];
+      const ai = row.findIndex((n) => n.id === a);
+      const bi = row.findIndex((n) => n.id === b);
+      if (ai === -1 || bi === -1 || bi === ai + 1) {
+        return;
+      }
+      const [moved] = row.splice(bi, 1);
+      const target = row.findIndex((n) => n.id === a);
+      row.splice(target + 1, 0, moved);
+    });
+  }
+
+  /**
+   * Draw one junction per family: a couple bar between the two parents, a drop
+   * from its midpoint to a horizontal bus above the children, and a riser to the
+   * top of every child card. Descendants thus visibly branch from the union.
+   */
+  drawFamilies(families, nodePositions) {
+    const { nodeSize, cardW, cardH } = this.config;
+    const half = nodeSize / 2;
+
+    families.forEach((family) => {
+      const parents = family.parents
+        .map((id) => nodePositions[id])
+        .filter(Boolean);
+      const children = family.children
+        .map((id) => nodePositions[id])
+        .filter(Boolean);
+      if (parents.length === 0 || children.length === 0) {
+        return;
+      }
+
+      const pc = parents.map((p) => ({ cx: p.x + half, cy: p.y + half }));
+      const cc = children.map((c) => ({ cx: c.x + half, cy: c.y + half }));
+
+      // Union point: midway between the parents, on a junction line a little
+      // below their card baseline (so the descent starts clear of the cards).
+      const ux = pc.reduce((s, p) => s + p.cx, 0) / pc.length;
+      const parentCy = Math.max(...pc.map((p) => p.cy));
+      const uy = parentCy + (cardH / 2) + 20;
+
+      // Child bus sits halfway between the union and the children.
+      const childTop = Math.min(...cc.map((c) => c.cy)) - (cardH / 2);
+      const busY = (uy + childTop) / 2;
+
+      const g = document.createElementNS(this.svgNS, 'g');
+      g.setAttribute('class', 'itree-family');
+
+      // Couple bar linking the two parents at their vertical centre, with a
+      // marriage-rings glyph above it.
+      if (pc.length === 2) {
+        const left = pc[0].cx <= pc[1].cx ? pc[0] : pc[1];
+        const right = pc[0].cx <= pc[1].cx ? pc[1] : pc[0];
+        const bar = document.createElementNS(this.svgNS, 'path');
+        bar.setAttribute('class', 'itree-edge itree-edge--spouse');
+        bar.setAttribute('d', `M ${left.cx + cardW / 2} ${left.cy} L ${right.cx - cardW / 2} ${right.cy}`);
+        g.appendChild(bar);
+        this.drawMarriageRings(g, (left.cx + right.cx) / 2, (left.cy + right.cy) / 2);
+      }
+
+      // A branch descends from the bottom of each parent card and both meet at
+      // the union point; from there a single line drops to the child bus.
+      pc.forEach((p) => {
+        const branch = document.createElementNS(this.svgNS, 'path');
+        branch.setAttribute('class', 'itree-edge itree-edge--lineage');
+        branch.setAttribute('d', `M ${p.cx} ${p.cy + (cardH / 2)} L ${p.cx} ${uy} L ${ux} ${uy}`);
+        g.appendChild(branch);
+      });
+
+      // Drop from the union to the child bus.
+      const drop = document.createElementNS(this.svgNS, 'path');
+      drop.setAttribute('class', 'itree-edge itree-edge--lineage');
+      drop.setAttribute('d', `M ${ux} ${uy} L ${ux} ${busY}`);
+      g.appendChild(drop);
+
+      // Horizontal bus spanning the children.
+      const busX1 = Math.min(ux, ...cc.map((c) => c.cx));
+      const busX2 = Math.max(ux, ...cc.map((c) => c.cx));
+      if (busX2 - busX1 > 0.5) {
+        const bus = document.createElementNS(this.svgNS, 'path');
+        bus.setAttribute('class', 'itree-edge itree-edge--lineage');
+        bus.setAttribute('d', `M ${busX1} ${busY} L ${busX2} ${busY}`);
+        g.appendChild(bus);
+      }
+
+      // Riser to each child.
+      cc.forEach((c) => {
+        const riser = document.createElementNS(this.svgNS, 'path');
+        riser.setAttribute('class', 'itree-edge itree-edge--lineage');
+        riser.setAttribute('d', `M ${c.cx} ${busY} L ${c.cx} ${c.cy - cardH / 2}`);
+        g.appendChild(riser);
+      });
+
+      this.svg.appendChild(g);
+    });
+  }
+
+  /**
+   * Draw a small pair of interlocking wedding rings, centred above a couple bar,
+   * as a marker that the two people are married.
+   */
+  drawMarriageRings(parent, cx, cy) {
+    const g = document.createElementNS(this.svgNS, 'g');
+    g.setAttribute('class', 'itree-rings');
+    g.setAttribute('transform', `translate(${cx}, ${cy - 13})`);
+    [-3.4, 3.4].forEach((dx) => {
+      const c = document.createElementNS(this.svgNS, 'circle');
+      c.setAttribute('cx', String(dx));
+      c.setAttribute('cy', '0');
+      c.setAttribute('r', '4.6');
+      g.appendChild(c);
+    });
+    parent.appendChild(g);
   }
 
   /**
@@ -264,9 +469,10 @@ export default class TreeRenderer {
   /**
    * Draw edges between nodes
    */
-  drawEdges(edges, nodePositions) {
+  drawEdges(edges, nodePositions, couplePairs, hasFamilies) {
     const { nodeSize, cardW, cardH } = this.config;
     const half = nodeSize / 2;
+    const pairs = couplePairs || new Set();
 
     // Draw parent-child edges first (below), then couple/sibling links on top.
     const kindOrder = { SPOUSE: 2, SIBLING: 2 };
@@ -275,6 +481,12 @@ export default class TreeRenderer {
     );
 
     sorted.forEach((edge) => {
+      const isLineage = edge.kind === 'CHILD' || edge.kind === 'PARENT';
+      // Families draw their own junctions: skip the filiation elbows they cover
+      // and the couple bars they already render.
+      if (hasFamilies && isLineage) return;
+      if (edge.kind === 'SPOUSE' && pairs.has(this.pairKey(edge.from, edge.to))) return;
+
       const fromPos = nodePositions[edge.from];
       const toPos = nodePositions[edge.to];
       if (!fromPos || !toPos) return;
@@ -295,6 +507,11 @@ export default class TreeRenderer {
           'class',
           edge.kind === 'SPOUSE' ? 'itree-edge itree-edge--spouse' : 'itree-edge itree-edge--sibling',
         );
+        if (edge.kind === 'SPOUSE') {
+          this.svg.appendChild(path);
+          this.drawMarriageRings(this.svg, (x1 + x2) / 2, y);
+          return;
+        }
       } else {
         // Parent/child: orthogonal elbow from the upper card's bottom to the lower card's top.
         const upper = a.cy <= b.cy ? a : b;
@@ -341,10 +558,16 @@ export default class TreeRenderer {
       const pos = nodePositions[node.id];
       if (!pos) return;
 
+      // Every card is the same size (so a couple's link stays visible). The
+      // principal is set apart in CSS instead — a slowly breathing glow on the
+      // selected node — not by resizing.
+      const cw = cardW;
+      const ch = cardH;
+
       const cx = pos.x + half;
       const cy = pos.y + half;
-      const x = cx - (cardW / 2);
-      const y = cy - (cardH / 2);
+      const x = cx - (cw / 2);
+      const y = cy - (ch / 2);
       const sex = this.sexKey(node);
 
       const g = document.createElementNS(this.svgNS, 'g');
@@ -352,6 +575,7 @@ export default class TreeRenderer {
       if (node.isRoot) classes.push('itree-node--root');
       if (node.isImplex) classes.push('itree-node--implex');
       if (node.limited) classes.push('itree-node--limited');
+      if (node.phantom) classes.push('itree-node--phantom');
       g.setAttribute('class', classes.join(' '));
       g.setAttribute('data-xref', node.id);
 
@@ -365,8 +589,8 @@ export default class TreeRenderer {
       rect.setAttribute('class', 'itree-card');
       rect.setAttribute('x', String(x));
       rect.setAttribute('y', String(y));
-      rect.setAttribute('width', String(cardW));
-      rect.setAttribute('height', String(cardH));
+      rect.setAttribute('width', String(cw));
+      rect.setAttribute('height', String(ch));
       rect.setAttribute('rx', '10');
       rect.setAttribute('filter', 'url(#itree-shadow)');
       g.appendChild(rect);
@@ -377,27 +601,37 @@ export default class TreeRenderer {
       accent.setAttribute('x', String(x));
       accent.setAttribute('y', String(y));
       accent.setAttribute('width', '7');
-      accent.setAttribute('height', String(cardH));
+      accent.setAttribute('height', String(ch));
       accent.setAttribute('rx', '3.5');
       g.appendChild(accent);
 
-      // Optional portrait (circular)
-      let textLeft = x + 18;
-      const textRight = x + cardW - 12;
-      if (node.thumbnail) {
-        const rPhoto = (cardH - 20) / 2;
-        const pcx = x + 16 + rPhoto;
-        const pcy = cy;
-        const clipId = `itree-clip-${node.id}`;
-        const clip = document.createElementNS(this.svgNS, 'clipPath');
-        clip.setAttribute('id', clipId);
-        const circle = document.createElementNS(this.svgNS, 'circle');
-        circle.setAttribute('cx', String(pcx));
-        circle.setAttribute('cy', String(pcy));
-        circle.setAttribute('r', String(rPhoto));
-        clip.appendChild(circle);
-        g.appendChild(clip);
+      // Portrait slot — always reserved so cards stay aligned. Shows the photo
+      // when present; otherwise an empty well with a silhouette, and a
+      // camera-to-upload button revealed on hover (when the viewer may edit).
+      const rPhoto = (ch - 20) / 2;
+      const pcx = x + 16 + rPhoto;
+      const pcy = cy;
+      const textLeft = pcx + rPhoto + 10;
+      const textRight = x + cw - 12;
 
+      const clipId = `itree-clip-${node.id}`;
+      const clip = document.createElementNS(this.svgNS, 'clipPath');
+      clip.setAttribute('id', clipId);
+      const clipC = document.createElementNS(this.svgNS, 'circle');
+      clipC.setAttribute('cx', String(pcx));
+      clipC.setAttribute('cy', String(pcy));
+      clipC.setAttribute('r', String(rPhoto));
+      clip.appendChild(clipC);
+      g.appendChild(clip);
+
+      const well = document.createElementNS(this.svgNS, 'circle');
+      well.setAttribute('class', 'itree-photo-well');
+      well.setAttribute('cx', String(pcx));
+      well.setAttribute('cy', String(pcy));
+      well.setAttribute('r', String(rPhoto));
+      g.appendChild(well);
+
+      if (node.thumbnail) {
         const img = document.createElementNS(this.svgNS, 'image');
         img.setAttribute('href', node.thumbnail);
         img.setAttribute('x', String(pcx - rPhoto));
@@ -407,15 +641,52 @@ export default class TreeRenderer {
         img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
         img.setAttribute('clip-path', `url(#${clipId})`);
         g.appendChild(img);
+      } else if (!node.phantom) {
+        // Simple avatar silhouette (head + shoulders) clipped to the well.
+        const sil = document.createElementNS(this.svgNS, 'g');
+        sil.setAttribute('class', 'itree-photo-placeholder');
+        sil.setAttribute('clip-path', `url(#${clipId})`);
+        const head = document.createElementNS(this.svgNS, 'circle');
+        head.setAttribute('cx', String(pcx));
+        head.setAttribute('cy', String(pcy - rPhoto * 0.12));
+        head.setAttribute('r', String(rPhoto * 0.42));
+        sil.appendChild(head);
+        const body = document.createElementNS(this.svgNS, 'circle');
+        body.setAttribute('cx', String(pcx));
+        body.setAttribute('cy', String(pcy + rPhoto * 0.95));
+        body.setAttribute('r', String(rPhoto * 0.72));
+        sil.appendChild(body);
+        g.appendChild(sil);
+      }
 
-        const ring = document.createElementNS(this.svgNS, 'circle');
-        ring.setAttribute('class', 'itree-photo-ring');
-        ring.setAttribute('cx', String(pcx));
-        ring.setAttribute('cy', String(pcy));
-        ring.setAttribute('r', String(rPhoto));
-        g.appendChild(ring);
+      const ring = document.createElementNS(this.svgNS, 'circle');
+      ring.setAttribute('class', 'itree-photo-ring');
+      ring.setAttribute('cx', String(pcx));
+      ring.setAttribute('cy', String(pcy));
+      ring.setAttribute('r', String(rPhoto));
+      g.appendChild(ring);
 
-        textLeft = pcx + rPhoto + 10;
+      // Camera-to-upload affordance, shown on hover over an editable card.
+      if (!node.phantom && node.addMediaUrl && this.onAddMedia) {
+        const cam = document.createElementNS(this.svgNS, 'g');
+        cam.setAttribute('class', 'itree-card-photo');
+        cam.setAttribute('data-photo-xref', node.id);
+        const camBg = document.createElementNS(this.svgNS, 'circle');
+        camBg.setAttribute('class', 'itree-card-photo__bg');
+        camBg.setAttribute('cx', String(pcx));
+        camBg.setAttribute('cy', String(pcy));
+        camBg.setAttribute('r', String(rPhoto));
+        cam.appendChild(camBg);
+        const camIco = document.createElementNS(this.svgNS, 'path');
+        camIco.setAttribute('class', 'itree-card-photo__icon');
+        camIco.setAttribute('d', [
+          `M ${pcx - 7} ${pcy - 3} h3 l1.3 -2 h3.4 l1.3 2 h3 a1.5 1.5 0 0 1 1.5 1.5 v6.5`,
+          'a1.5 1.5 0 0 1 -1.5 1.5 h-13 a1.5 1.5 0 0 1 -1.5 -1.5 v-6.5 a1.5 1.5 0 0 1 1.5 -1.5 z',
+          `M ${pcx} ${pcy + 1.5} m -3 0 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0 z`,
+        ].join(' '));
+        cam.appendChild(camIco);
+        cam.appendChild(this.makeTitle('Añadir imagen'));
+        g.appendChild(cam);
       }
 
       // Name (wrapped up to 2 lines) and lifespan
@@ -423,8 +694,8 @@ export default class TreeRenderer {
       const maxChars = Math.max(6, Math.floor((textRight - textLeft) / avgChar));
       const lines = this.wrapLabel(node.label, maxChars, 2);
       const hasDates = Boolean(node.lifespan);
-      const tx = node.thumbnail ? textLeft : (textLeft + textRight) / 2;
-      const textAnchor = node.thumbnail ? 'start' : 'middle';
+      const tx = textLeft;
+      const textAnchor = 'start';
 
       const nameLineH = 16;
       const blockH = lines.length * nameLineH + (hasDates ? 16 : 0);
@@ -455,11 +726,38 @@ export default class TreeRenderer {
         g.appendChild(dates);
       }
 
+      // (The per-card copy-link button was removed: sharing now lives in the side
+      // panel as a dedicated "Compartir enlace" action.)
+
+      // Phantom (unknown spouse): offer to create the missing individual when the
+      // viewer may edit, mirroring the panel's pencil.
+      if (node.phantom && node.createUrl && this.onCreate) {
+        const create = document.createElementNS(this.svgNS, 'g');
+        create.setAttribute('class', 'itree-card-create');
+        create.setAttribute('data-create-xref', node.id);
+        const bg = document.createElementNS(this.svgNS, 'circle');
+        bg.setAttribute('class', 'itree-card-create__bg');
+        bg.setAttribute('cx', String(cx));
+        bg.setAttribute('cy', String(y + ch - 14));
+        bg.setAttribute('r', '11');
+        create.appendChild(bg);
+        const plus = document.createElementNS(this.svgNS, 'text');
+        plus.setAttribute('class', 'itree-card-create__sign');
+        plus.setAttribute('x', String(cx));
+        plus.setAttribute('y', String(y + ch - 14));
+        plus.setAttribute('text-anchor', 'middle');
+        plus.setAttribute('dominant-baseline', 'central');
+        plus.textContent = '+';
+        create.appendChild(plus);
+        create.appendChild(this.makeTitle('Crear individuo'));
+        g.appendChild(create);
+      }
+
       // Implex marker (person also appears elsewhere in the tree)
       if (node.isImplex) {
         const badge = document.createElementNS(this.svgNS, 'text');
         badge.setAttribute('class', 'itree-implex-badge');
-        badge.setAttribute('x', String(x + cardW - 8));
+        badge.setAttribute('x', String(x + cw - 8));
         badge.setAttribute('y', String(y + 16));
         badge.setAttribute('text-anchor', 'end');
         badge.textContent = '↗';
@@ -494,6 +792,12 @@ export default class TreeRenderer {
       const kids = children[node.id] || [];
       const collapsed = this.collapsed.has(node.id);
       if (kids.length === 0 && !collapsed) {
+        return;
+      }
+      // The "−" (collapse) control is disabled for now — kept in code but not
+      // rendered — because it read as unintuitive. Only the "+" on already
+      // collapsed branches is shown.
+      if (!collapsed) {
         return;
       }
 
@@ -746,17 +1050,34 @@ export default class TreeRenderer {
    */
   handleTap(clientX, clientY) {
     const el = document.elementFromPoint(clientX, clientY);
+    const near = (sel) => (el && el.closest ? el.closest(sel) : null);
+
     // A branch toggle takes precedence over selecting the node beneath it.
-    const toggle = el && el.closest ? el.closest('.itree-toggle') : null;
+    const toggle = near('.itree-toggle');
     if (toggle) {
       this.toggleCollapse(toggle.getAttribute('data-toggle-xref'));
       return;
     }
-    const g = el && el.closest ? el.closest('.itree-node') : null;
+
+    // Per-card create button takes precedence over selection.
+    const create = near('.itree-card-create');
+    if (create && this.onCreate) {
+      const cn = this.nodeById ? this.nodeById[create.getAttribute('data-create-xref')] : null;
+      if (cn) this.onCreate(cn);
+      return;
+    }
+    const photo = near('.itree-card-photo');
+    if (photo && this.onAddMedia) {
+      const cn = this.nodeById ? this.nodeById[photo.getAttribute('data-photo-xref')] : null;
+      if (cn) this.onAddMedia(cn);
+      return;
+    }
+
+    const g = near('.itree-node');
     if (!g) return;
     const xref = g.getAttribute('data-xref');
     const node = this.nodeById ? this.nodeById[xref] : null;
-    if (!node) return;
+    if (!node || node.phantom) return;
     if (this.onSelect) {
       this.onSelect(node);
     } else if (node.url) {
@@ -780,6 +1101,20 @@ export default class TreeRenderer {
     this.panX = 0;
     this.panY = 0;
     this.updateTransform();
+  }
+
+  /**
+   * Pan (keeping the current zoom) so a given node sits in the middle of the
+   * stage. Used when an additive selection expands the tree: the newly picked
+   * person is brought into view without dropping anyone already visible.
+   */
+  centerOnNode(xref) {
+    const pos = this.lastPositions ? this.lastPositions[xref] : null;
+    if (!pos) {
+      return;
+    }
+    const half = this.config.nodeSize / 2;
+    this.centerOnContent(pos.x + half, pos.y + half);
   }
 
   /**
