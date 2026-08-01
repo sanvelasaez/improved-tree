@@ -822,6 +822,88 @@ function mountShell(shellEl, options = {}) {
     }
   };
 
+  // ── Add-relative menu ────────────────────────────────────────────
+  // The "+" under an editable card opens this small popover: pick a relation and
+  // webtrees' own add-person page opens in a new tab.
+  let addMenuEl = null;
+  const closeAddMenu = () => {
+    if (addMenuEl) {
+      addMenuEl.remove();
+      addMenuEl = null;
+    }
+  };
+  renderer.onAddRelative = (node, clientX, clientY) => {
+    closeAddMenu();
+    if (!node.add) {
+      return;
+    }
+    const items = [
+      { url: node.add.father, label: isEs ? 'Añadir padre' : 'Add father' },
+      { url: node.add.mother, label: isEs ? 'Añadir madre' : 'Add mother' },
+      { url: node.add.spouse, label: isEs ? 'Añadir cónyuge' : 'Add spouse' },
+      { url: node.add.child, label: isEs ? 'Añadir hijo/a' : 'Add child' },
+    ].filter((it) => it.url);
+
+    const menu = document.createElement('div');
+    menu.className = 'itree-menu';
+    menu.setAttribute('role', 'menu');
+    const heading = document.createElement('div');
+    heading.className = 'itree-menu__head';
+    heading.textContent = node.label;
+    menu.appendChild(heading);
+    items.forEach((it) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'itree-menu__item';
+      btn.setAttribute('role', 'menuitem');
+      btn.textContent = it.label;
+      btn.addEventListener('click', () => {
+        window.open(it.url, '_blank', 'noopener');
+        closeAddMenu();
+      });
+      menu.appendChild(btn);
+    });
+
+    // Position within the shell, flipping if it would spill off the edges.
+    menu.style.visibility = 'hidden';
+    shellEl.appendChild(menu);
+    addMenuEl = menu;
+    const rect = shellEl.getBoundingClientRect();
+    let left = clientX - rect.left + 8;
+    let top = clientY - rect.top + 8;
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    if (left + mw > rect.width - 8) {
+      left = clientX - rect.left - mw - 8;
+    }
+    if (top + mh > rect.height - 8) {
+      top = clientY - rect.top - mh - 8;
+    }
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+    menu.style.visibility = '';
+
+    // Dismiss on outside click or Escape.
+    window.setTimeout(() => {
+      const onDoc = (e) => {
+        if (addMenuEl && !addMenuEl.contains(e.target)) {
+          closeAddMenu();
+          document.removeEventListener('pointerdown', onDoc, true);
+        }
+      };
+      document.addEventListener('pointerdown', onDoc, true);
+    }, 0);
+    menu.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeAddMenu();
+      }
+    });
+    const first = menu.querySelector('.itree-menu__item');
+    if (first) {
+      first.focus();
+    }
+  };
+
   // ── Name search ──────────────────────────────────────────────────
   // Debounced lookup against the Search endpoint (matches given names and
   // surnames server-side). Selecting a result re-roots the tree like any node.

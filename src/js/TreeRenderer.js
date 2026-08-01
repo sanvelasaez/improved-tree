@@ -21,10 +21,10 @@ export default class TreeRenderer {
     this.svg = svgElement;
     this.config = {
       nodeSize: options.nodeSize || 100,
-      genSpacing: options.genSpacing || 170,
-      siblingSpacing: options.siblingSpacing || 190,
-      cardW: options.cardW || 168,
-      cardH: options.cardH || 84,
+      genSpacing: options.genSpacing || 272,
+      siblingSpacing: options.siblingSpacing || 180,
+      cardW: options.cardW || 150,
+      cardH: options.cardH || 152,
       ...options,
     };
     this.svgNS = 'http://www.w3.org/2000/svg';
@@ -37,6 +37,7 @@ export default class TreeRenderer {
     this.onCopyLink = options.onCopyLink || null;
     this.onCreate = options.onCreate || null;
     this.onAddMedia = options.onAddMedia || null;
+    this.onAddRelative = options.onAddRelative || null;
     this.selectedXref = null;
     // Monotonic token so a slow graph fetch can't overwrite a newer one.
     this.loadSeq = 0;
@@ -268,9 +269,10 @@ export default class TreeRenderer {
   }
 
   /**
-   * Draw one junction per family: a couple bar between the two parents, a drop
-   * from its midpoint to a horizontal bus above the children, and a riser to the
-   * top of every child card. Descendants thus visibly branch from the union.
+   * Draw one junction per family: a couple bar between the two parents, a single
+   * stem dropping from the midpoint of their union, and a smooth curve fanning
+   * from the foot of that stem to the top of every child. Descendants thus
+   * visibly *spring from the union of the couple*, not from either card alone.
    */
   drawFamilies(families, nodePositions) {
     const { nodeSize, cardW, cardH } = this.config;
@@ -290,62 +292,51 @@ export default class TreeRenderer {
       const pc = parents.map((p) => ({ cx: p.x + half, cy: p.y + half }));
       const cc = children.map((c) => ({ cx: c.x + half, cy: c.y + half }));
 
-      // Union point: midway between the parents, on a junction line a little
-      // below their card baseline (so the descent starts clear of the cards).
-      const ux = pc.reduce((s, p) => s + p.cx, 0) / pc.length;
-      const parentCy = Math.max(...pc.map((p) => p.cy));
-      const uy = parentCy + (cardH / 2) + 20;
-
-      // Child bus sits halfway between the union and the children.
-      const childTop = Math.min(...cc.map((c) => c.cy)) - (cardH / 2);
-      const busY = (uy + childTop) / 2;
-
       const g = document.createElementNS(this.svgNS, 'g');
       g.setAttribute('class', 'itree-family');
 
-      // Couple bar linking the two parents at their vertical centre, with a
-      // marriage-rings glyph above it.
+      // Origin of descent — the point the children's lines are born from.
+      let ux;
+      let originY;
+      const parentsBottom = Math.max(...pc.map((p) => p.cy)) + (cardH / 2);
+
       if (pc.length === 2) {
+        // Couple: a bar links the two inner card edges at their shared centre,
+        // with the marriage rings above it. The descent is born at its midpoint.
         const left = pc[0].cx <= pc[1].cx ? pc[0] : pc[1];
         const right = pc[0].cx <= pc[1].cx ? pc[1] : pc[0];
+        const barY = (left.cy + right.cy) / 2;
         const bar = document.createElementNS(this.svgNS, 'path');
         bar.setAttribute('class', 'itree-edge itree-edge--spouse');
-        bar.setAttribute('d', `M ${left.cx + cardW / 2} ${left.cy} L ${right.cx - cardW / 2} ${right.cy}`);
+        bar.setAttribute('d', `M ${left.cx + cardW / 2} ${barY} L ${right.cx - cardW / 2} ${barY}`);
         g.appendChild(bar);
-        this.drawMarriageRings(g, (left.cx + right.cx) / 2, (left.cy + right.cy) / 2);
+        this.drawMarriageRings(g, (left.cx + right.cx) / 2, barY);
+        ux = (left.cx + right.cx) / 2;
+        originY = barY;
+      } else {
+        // Single known parent: descent is born at the card's bottom edge.
+        ux = pc[0].cx;
+        originY = pc[0].cy + (cardH / 2);
       }
 
-      // A branch descends from the bottom of each parent card and both meet at
-      // the union point; from there a single line drops to the child bus.
-      pc.forEach((p) => {
-        const branch = document.createElementNS(this.svgNS, 'path');
-        branch.setAttribute('class', 'itree-edge itree-edge--lineage');
-        branch.setAttribute('d', `M ${p.cx} ${p.cy + (cardH / 2)} L ${p.cx} ${uy} L ${ux} ${uy}`);
-        g.appendChild(branch);
-      });
-
-      // Drop from the union to the child bus.
-      const drop = document.createElementNS(this.svgNS, 'path');
-      drop.setAttribute('class', 'itree-edge itree-edge--lineage');
-      drop.setAttribute('d', `M ${ux} ${uy} L ${ux} ${busY}`);
-      g.appendChild(drop);
-
-      // Horizontal bus spanning the children.
-      const busX1 = Math.min(ux, ...cc.map((c) => c.cx));
-      const busX2 = Math.max(ux, ...cc.map((c) => c.cx));
-      if (busX2 - busX1 > 0.5) {
-        const bus = document.createElementNS(this.svgNS, 'path');
-        bus.setAttribute('class', 'itree-edge itree-edge--lineage');
-        bus.setAttribute('d', `M ${busX1} ${busY} L ${busX2} ${busY}`);
-        g.appendChild(bus);
-      }
-
-      // Riser to each child.
+      // Straight orthogonal descent from the union to a shared bus above the
+      // children, then a riser to each — corners softly rounded. Reusing the
+      // elbow builder means each child's connector shares the same vertical
+      // stem (drawn over itself) and the same horizontal bus.
+      const childTop = Math.min(...cc.map((c) => c.cy)) - (cardH / 2);
+      const busY = (parentsBottom + childTop) / 2;
       cc.forEach((c) => {
-        const riser = document.createElementNS(this.svgNS, 'path');
-        riser.setAttribute('class', 'itree-edge itree-edge--lineage');
-        riser.setAttribute('d', `M ${c.cx} ${busY} L ${c.cx} ${c.cy - cardH / 2}`);
-        g.appendChild(riser);
+        const endY = c.cy - (cardH / 2);
+        const r = Math.min(
+          12,
+          Math.abs(c.cx - ux) / 2 || 12,
+          Math.max(1, (endY - busY) / 2),
+          Math.max(1, (busY - originY) / 2),
+        );
+        const path = document.createElementNS(this.svgNS, 'path');
+        path.setAttribute('class', 'itree-edge itree-edge--lineage');
+        path.setAttribute('d', this.elbowPath(ux, originY, c.cx, endY, busY, r));
+        g.appendChild(path);
       });
 
       this.svg.appendChild(g);
@@ -513,13 +504,14 @@ export default class TreeRenderer {
           return;
         }
       } else {
-        // Parent/child: orthogonal elbow from the upper card's bottom to the lower card's top.
+        // Parent/child: straight orthogonal connector with softly rounded
+        // corners, from the upper card's bottom to the lower card's top.
         const upper = a.cy <= b.cy ? a : b;
         const lower = a.cy <= b.cy ? b : a;
         const startY = upper.cy + (cardH / 2);
         const endY = lower.cy - (cardH / 2);
         const midY = (startY + endY) / 2;
-        const r = Math.min(10, Math.abs(lower.cx - upper.cx) / 2, (endY - startY) / 2);
+        const r = Math.min(12, Math.abs(lower.cx - upper.cx) / 2, (endY - startY) / 2);
         path.setAttribute('d', this.elbowPath(upper.cx, startY, lower.cx, endY, midY, r));
         path.setAttribute('class', 'itree-edge itree-edge--lineage');
       }
@@ -545,6 +537,47 @@ export default class TreeRenderer {
       `Q ${x2} ${midY} ${x2} ${midY + r}`,
       `L ${x2} ${y2}`,
     ].join(' ');
+  }
+
+  /**
+   * Outline of a card: a rounded rectangle whose bottom edge, when `drop` is
+   * given, dips up into the shoulders of a teardrop and bulges out into a bulb
+   * below the card — so the add-relative "+" reads as *growing out of* the card
+   * rather than floating beside it. `drop` = { cx, r, neck, offset }.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  cardPath(x, y, w, h, rx, drop) {
+    const x2 = x + w;
+    const y2 = y + h;
+    const parts = [
+      `M ${x + rx} ${y}`,
+      `H ${x2 - rx}`,
+      `Q ${x2} ${y} ${x2} ${y + rx}`,
+      `V ${y2 - rx}`,
+      `Q ${x2} ${y2} ${x2 - rx} ${y2}`,
+    ];
+
+    if (drop) {
+      const { cx, hw, depth } = drop;
+      // A wide, shallow bump that swells gently out of the bottom edge —
+      // not a hanging bulb. Two mirrored cubics dip down `depth` px and rise
+      // back to the edge, so the card looks like it grows a soft lip.
+      const by = y2 + depth;
+      parts.push(
+        `H ${cx + hw}`,
+        `C ${cx + hw * 0.55} ${y2} ${cx + hw * 0.6} ${by} ${cx} ${by}`,
+        `C ${cx - hw * 0.6} ${by} ${cx - hw * 0.55} ${y2} ${cx - hw} ${y2}`,
+      );
+    }
+
+    parts.push(
+      `H ${x + rx}`,
+      `Q ${x} ${y2} ${x} ${y2 - rx}`,
+      `V ${y + rx}`,
+      `Q ${x} ${y} ${x + rx} ${y}`,
+      'Z',
+    );
+    return parts.join(' ');
   }
 
   /**
@@ -578,41 +611,46 @@ export default class TreeRenderer {
       if (node.phantom) classes.push('itree-node--phantom');
       g.setAttribute('class', classes.join(' '));
       g.setAttribute('data-xref', node.id);
+      // Full name/lifespan kept as an aria-label (no <title>, which the browser
+      // renders as an intrusive hover tooltip).
+      g.setAttribute('aria-label', node.lifespan ? `${node.label} (${node.lifespan})` : node.label);
 
-      // Accessible tooltip with the full name and lifespan.
-      const title = document.createElementNS(this.svgNS, 'title');
-      title.textContent = node.lifespan ? `${node.label} (${node.lifespan})` : node.label;
-      g.appendChild(title);
+      // Does this card carry an add-relative "+"? (editable, real person.)
+      const hasAdd = Boolean(!node.phantom && node.add && this.onAddRelative);
+      const dropHw = 20; // half-width of the bump along the bottom edge
+      const dropDepth = 13; // how far the bump swells below the edge
+      const drop = hasAdd ? { cx, hw: dropHw, depth: dropDepth } : null;
 
-      // Card background
-      const rect = document.createElementNS(this.svgNS, 'rect');
-      rect.setAttribute('class', 'itree-card');
-      rect.setAttribute('x', String(x));
-      rect.setAttribute('y', String(y));
-      rect.setAttribute('width', String(cw));
-      rect.setAttribute('height', String(ch));
-      rect.setAttribute('rx', '10');
-      rect.setAttribute('filter', 'url(#itree-shadow)');
-      g.appendChild(rect);
+      // Card background — a rounded plaque. On editable cards its bottom edge
+      // grows a teardrop that holds the "+", so the control belongs to the card.
+      const card = document.createElementNS(this.svgNS, 'path');
+      card.setAttribute('class', 'itree-card');
+      card.setAttribute('d', this.cardPath(x, y, cw, ch, 10, drop));
+      card.setAttribute('filter', 'url(#itree-shadow)');
+      g.appendChild(card);
 
-      // Sex accent bar on the left edge
-      const accent = document.createElementNS(this.svgNS, 'rect');
+      // Sex accent — a coloured cap across the rounded top edge of the card.
+      const accent = document.createElementNS(this.svgNS, 'path');
       accent.setAttribute('class', 'itree-accent');
-      accent.setAttribute('x', String(x));
-      accent.setAttribute('y', String(y));
-      accent.setAttribute('width', '7');
-      accent.setAttribute('height', String(ch));
-      accent.setAttribute('rx', '3.5');
+      const capH = 6;
+      const capR = 10;
+      accent.setAttribute('d', [
+        `M ${x} ${y + capR}`,
+        `Q ${x} ${y} ${x + capR} ${y}`,
+        `L ${x + cw - capR} ${y}`,
+        `Q ${x + cw} ${y} ${x + cw} ${y + capR}`,
+        `L ${x + cw} ${y + capH}`,
+        `L ${x} ${y + capH}`,
+        'Z',
+      ].join(' '));
       g.appendChild(accent);
 
-      // Portrait slot — always reserved so cards stay aligned. Shows the photo
-      // when present; otherwise an empty well with a silhouette, and a
-      // camera-to-upload button revealed on hover (when the viewer may edit).
-      const rPhoto = (ch - 20) / 2;
-      const pcx = x + 16 + rPhoto;
-      const pcy = cy;
-      const textLeft = pcx + rPhoto + 10;
-      const textRight = x + cw - 12;
+      // Portrait slot — a circular photo near the top-centre, overlapping the
+      // coloured cap. Shows the photo when present; otherwise a silhouette, plus
+      // a camera-to-upload button revealed on hover (when the viewer may edit).
+      const rPhoto = 30;
+      const pcx = cx;
+      const pcy = y + 14 + rPhoto;
 
       const clipId = `itree-clip-${node.id}`;
       const clip = document.createElementNS(this.svgNS, 'clipPath');
@@ -689,17 +727,16 @@ export default class TreeRenderer {
         g.appendChild(cam);
       }
 
-      // Name (wrapped up to 2 lines) and lifespan
+      // Name (wrapped up to 2 lines) and lifespan — centred beneath the photo.
       const avgChar = 7.1;
-      const maxChars = Math.max(6, Math.floor((textRight - textLeft) / avgChar));
+      const maxChars = Math.max(6, Math.floor((cw - 24) / avgChar));
       const lines = this.wrapLabel(node.label, maxChars, 2);
       const hasDates = Boolean(node.lifespan);
-      const tx = textLeft;
-      const textAnchor = 'start';
+      const tx = cx;
+      const textAnchor = 'middle';
 
       const nameLineH = 16;
-      const blockH = lines.length * nameLineH + (hasDates ? 16 : 0);
-      let ty = cy - (blockH / 2) + 12;
+      let ty = pcy + rPhoto + 20;
 
       const name = document.createElementNS(this.svgNS, 'text');
       name.setAttribute('class', 'itree-name');
@@ -720,7 +757,7 @@ export default class TreeRenderer {
         const dates = document.createElementNS(this.svgNS, 'text');
         dates.setAttribute('class', 'itree-dates');
         dates.setAttribute('x', String(tx));
-        dates.setAttribute('y', String(ty + 16));
+        dates.setAttribute('y', String(ty + 17));
         dates.setAttribute('text-anchor', textAnchor);
         dates.textContent = node.lifespan.replace('-', '–');
         g.appendChild(dates);
@@ -763,6 +800,30 @@ export default class TreeRenderer {
         badge.textContent = '↗';
         badge.appendChild(this.makeTitle('También aparece en otra rama'));
         g.appendChild(badge);
+      }
+
+      // Add-relative "+" — lives inside the bump that grows from the card's
+      // bottom edge (drawn as part of the card outline above). No separate disc:
+      // just a small, crisp plus drawn with two strokes so it seats cleanly in
+      // the bump, plus a transparent hit target. Opens a menu.
+      if (hasAdd) {
+        const addBtn = document.createElementNS(this.svgNS, 'g');
+        addBtn.setAttribute('class', 'itree-card-add');
+        addBtn.setAttribute('data-add-xref', node.id);
+        const aby = y + ch + dropDepth * 0.36; // seated slightly high in the bump
+        const hit = document.createElementNS(this.svgNS, 'circle');
+        hit.setAttribute('class', 'itree-card-add__hit');
+        hit.setAttribute('cx', String(cx));
+        hit.setAttribute('cy', String(aby));
+        hit.setAttribute('r', String(dropHw * 0.6));
+        addBtn.appendChild(hit);
+        const arm = 3; // half-length of each plus stroke
+        const plus = document.createElementNS(this.svgNS, 'path');
+        plus.setAttribute('class', 'itree-card-add__plus');
+        plus.setAttribute('d', `M ${cx - arm} ${aby} H ${cx + arm} M ${cx} ${aby - arm} V ${aby + arm}`);
+        addBtn.appendChild(plus);
+        addBtn.appendChild(this.makeTitle('Añadir familiar'));
+        g.appendChild(addBtn);
       }
 
       this.svg.appendChild(g);
@@ -1070,6 +1131,14 @@ export default class TreeRenderer {
     if (photo && this.onAddMedia) {
       const cn = this.nodeById ? this.nodeById[photo.getAttribute('data-photo-xref')] : null;
       if (cn) this.onAddMedia(cn);
+      return;
+    }
+
+    // Add-relative "+" takes precedence over selecting the card beneath it.
+    const addBtn = near('.itree-card-add');
+    if (addBtn && this.onAddRelative) {
+      const cn = this.nodeById ? this.nodeById[addBtn.getAttribute('data-add-xref')] : null;
+      if (cn) this.onAddRelative(cn, clientX, clientY);
       return;
     }
 

@@ -1501,9 +1501,9 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 // Sex palette: a warm parchment wash on the card (so cards belong to the
 // dark-brass heirloom chrome, not a pale bureaucratic form) + a stronger spine.
 $sex-colors: (
-  'M': (#eef3f8, #3b6ea5),
-  'F': (#f8ecf0, #b5487a),
-  'U': (#f3efe7, #7a8896),
+  'M': (#e6f0fb, #5b8fce),
+  'F': (#fbe7f1, #d16a9c),
+  'U': (#eee9f7, #9385c4),
 );
 
 // ── Re-navigation hint ─────────────────────────────────────────────────
@@ -1538,16 +1538,16 @@ $sex-colors: (
 .itree-node {
   cursor: pointer;
 
-  // Cards read as small engraved ledger plaques: warm parchment base, a fine
-  // brass hairline (echoing the bar) and the rounded sex "spine" on the left.
+  // Cards read as flat pastel plaques floating on the dark atlas: a soft sex
+  // wash, a fine coloured outline and a stronger coloured cap across the top.
   .itree-card {
-    fill: #f7f3ea;
-    stroke: #cbb587;
-    stroke-width: 1;
+    fill: #eef1f5;
+    stroke: #c9d2dd;
+    stroke-width: 1.5;
     transition: stroke 0.15s ease, stroke-width 0.15s ease;
   }
 
-  // Name set in the same serif as the bar's headline — the plaque's engraving.
+  // Name set in the same serif as the bar's headline, centred under the photo.
   .itree-name {
     font-family: $serif;
     font-size: 13.5px;
@@ -1556,14 +1556,14 @@ $sex-colors: (
   }
 
   .itree-dates {
-    font-size: 10.5px;
+    font-size: 11px;
     letter-spacing: 0.03em;
     fill: #6a7583;
   }
 
+  // The coloured top cap (a filled path). Solid so it reads as a crisp edge.
   .itree-accent {
-    // A touch of translucency lets the parchment warm the spine.
-    opacity: 0.92;
+    opacity: 1;
   }
 
   .itree-name,
@@ -1617,11 +1617,12 @@ $sex-colors: (
     fill: #8a93a0;
   }
 
-  // Sex-specific card tint + accent
+  // Sex-specific card wash, coloured outline and top cap
   @each $key, $pair in $sex-colors {
     &--sex-#{$key} {
       .itree-card {
         fill: nth($pair, 1);
+        stroke: rgba(nth($pair, 2), 0.55);
       }
 
       .itree-accent {
@@ -1693,6 +1694,85 @@ $sex-colors: (
 
     &:hover .itree-card-create__bg {
       fill: $brass-strong;
+    }
+  }
+
+  // Add-relative "+" — lives inside the teardrop that grows from the card's
+  // bottom edge (that outline belongs to the .itree-card path). Here only the
+  // hit target + glyph: a transparent disc that tints to brass on hover.
+  .itree-card-add {
+    cursor: pointer;
+
+    &__hit {
+      fill: transparent;
+      pointer-events: all; // keep the bump clickable though it's see-through
+    }
+
+    &__plus {
+      fill: none;
+      stroke: $brass;
+      stroke-width: 1.6;
+      stroke-linecap: round;
+      pointer-events: none;
+      transition: stroke 0.14s ease, stroke-width 0.14s ease;
+    }
+
+    &:hover .itree-card-add__plus,
+    &:focus-visible .itree-card-add__plus {
+      stroke: #f0d9a8; // brighter brass on hover
+      stroke-width: 2;
+    }
+  }
+}
+
+// Add-relative popover menu (opened by the card "+")
+.itree-menu {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  padding: 0.35rem;
+  font-family: $sans;
+  background: rgba(18, 24, 32, 0.97);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+
+  &__head {
+    padding: 0.35rem 0.6rem 0.45rem;
+    font-family: $serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: $brass-strong;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    margin-bottom: 0.25rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 220px;
+  }
+
+  &__item {
+    display: block;
+    width: 100%;
+    padding: 0.5rem 0.6rem;
+    font: inherit;
+    font-size: 0.85rem;
+    color: #dbe3ec;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+
+    &:hover,
+    &:focus-visible {
+      color: #201603;
+      background: $brass;
+      outline: none;
     }
   }
 }
