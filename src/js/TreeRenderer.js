@@ -25,6 +25,10 @@ export default class TreeRenderer {
       siblingSpacing: options.siblingSpacing || 180,
       cardW: options.cardW || 150,
       cardH: options.cardH || 152,
+      // Column pitch of the invisible layout grid. Wide enough that every card
+      // leaves a clear vertical gutter beside it for orthogonal edge routing.
+      colStep: options.colStep
+        || Math.max(options.siblingSpacing || 180, (options.cardW || 150) + 60),
       ...options,
     };
     this.svgNS = 'http://www.w3.org/2000/svg';
@@ -193,12 +197,8 @@ export default class TreeRenderer {
       (f) => f.parents.length && f.children.length,
     );
 
-    // Keep each couple's cards adjacent (and phantom spouses beside their known
-    // partner) so a family junction spans a tidy, local run.
-    this.orderGenerations(nodesByGen, families);
-
-    // Calculate positions (hierarchical: children under their parents' union,
-    // parents over their child, subtrees packed without overlap).
+    // Calculate positions: layered (Sugiyama-style) layout over the general
+    // genealogical DAG — orders each layer to minimise crossings, then solves X.
     const nodePositions = this.calculatePositions(nodesByGen, families);
     this.lastPositions = nodePositions;
 
@@ -212,6 +212,10 @@ export default class TreeRenderer {
     });
 
     // Draw family junctions first (under the cards), then the remaining edges.
+    // Both passes share the anchor/bridge lane counters, so a connector drawn later
+    // is offset from the ones already touching the same card edge.
+    this.bridgeLanes = new Map();
+    this.anchorLanes = new Map();
     this.drawFamilies(families, nodePositions);
     this.drawEdges(visibleEdges, nodePositions, couplePairs, families.length > 0);
 
@@ -237,171 +241,293 @@ export default class TreeRenderer {
   }
 
   /**
-   * Reorder each generation in place so that the two parents of every family sit
-   * next to each other, pulling the partner to immediately flank the anchor.
-   *
-   * A person can head more than one family (successive partners, or a real
-   * spouse plus a phantom for a single-parent family). Both partners must NOT
-   * crowd the same side of the shared parent: the far couple's union bar would
-   * then span across the near partner's card and stamp its wedding rings on top
-   * of it. So each extra partner is placed on the anchor's still-free side,
-   * yielding a `partner — sharedParent — partner` run with two clean junctions.
+   * Card rectangles of every placed node, used to detect what a connector would
+   * run over.
    */
-  // eslint-disable-next-line class-methods-use-this
-  orderGenerations(nodesByGen, families) {
-    const genOf = {};
-    Object.keys(nodesByGen).forEach((gen) => {
-      nodesByGen[gen].forEach((n) => { genOf[n.id] = gen; });
-    });
-
-    // Which side (relative to the anchor card) already holds one of its
-    // partners, so the next partner of the same anchor takes the other side.
-    const rightTaken = new Set();
-    const leftTaken = new Set();
-
-    families.forEach((f) => {
-      if (f.parents.length !== 2) {
-        return;
-      }
-      let [anchor, mover] = f.parents;
-      const gen = genOf[anchor];
-      if (gen === undefined || genOf[mover] !== gen) {
-        return;
-      }
-      // Keep the parent that already anchors another couple in place; flank it
-      // with the other. (When neither does yet, the first listed parent leads.)
-      const anchored = (id) => rightTaken.has(id) || leftTaken.has(id);
-      if (anchored(mover) && !anchored(anchor)) {
-        [anchor, mover] = [mover, anchor];
-      }
-
-      const row = nodesByGen[gen];
-      const ai = row.findIndex((n) => n.id === anchor);
-      const bi = row.findIndex((n) => n.id === mover);
-      if (ai === -1 || bi === -1) {
-        return;
-      }
-
-      const side = rightTaken.has(anchor) ? 'left' : 'right';
-
-      if (Math.abs(ai - bi) === 1) {
-        // Already adjacent: just remember which side this partner sits on.
-        if (bi > ai) {
-          rightTaken.add(anchor);
-        } else {
-          leftTaken.add(anchor);
-        }
-        return;
-      }
-
-      const [moved] = row.splice(bi, 1);
-      const target = row.findIndex((n) => n.id === anchor);
-      if (side === 'right') {
-        row.splice(target + 1, 0, moved);
-        rightTaken.add(anchor);
-      } else {
-        row.splice(target, 0, moved);
-        leftTaken.add(anchor);
-      }
+  cardRects(nodePositions) {
+    const { nodeSize, cardW, cardH } = this.config;
+    const half = nodeSize / 2;
+    return Object.keys(nodePositions).map((id) => {
+      const cx = nodePositions[id].x + half;
+      const cy = nodePositions[id].y + half;
+      return {
+        l: cx - cardW / 2, r: cx + cardW / 2, t: cy - cardH / 2, b: cy + cardH / 2,
+      };
     });
   }
 
   /**
-   * Draw one junction per family: a couple bar between the two parents, a single
-   * stem dropping from the midpoint of their union, and a smooth curve fanning
-   * from the foot of that stem to the top of every child. Descendants thus
-   * visibly *spring from the union of the couple*, not from either card alone.
+   * Attachment point on one edge of a card, staggered so no two connectors ever
+   * meet the same card at the same spot. The level follows the direction the line
+   * travels: on a SIDE anchor a line heading up takes a level above and one heading
+   * down a level below; on a TOP/BOTTOM anchor a line heading right takes a level
+   * to the right and one heading left a level to the left. A straight run (dir 0)
+   * keeps the middle of the edge.
+   *
+   * @param {string} id     xref of the card being attached to
+   * @param {string} side   'L' | 'R' | 'T' | 'B'
+   * @param {number} dir    where the line goes: <0 up/left, >0 down/right, 0 straight
+   * @param {number} x      un-staggered anchor X
+   * @param {number} y      un-staggered anchor Y
+   */
+  anchorAt(id, side, dir, x, y) {
+    const { cardW, cardH } = this.config;
+    const STEP = 16;
+    if (!this.anchorLanes) {
+      this.anchorLanes = new Map();
+    }
+    const sign = Math.sign(dir) || 0;
+    const key = `${id}|${side}|${sign}`;
+    const used = this.anchorLanes.get(key) || 0;
+    this.anchorLanes.set(key, used + 1);
+
+    const onSide = side === 'L' || side === 'R';
+    const limit = (onSide ? cardH / 2 : cardW / 2) - 14;
+    let off = 0;
+    if (sign === 0) {
+      // Keep the middle for the first straight run, then alternate outwards.
+      if (used > 0) {
+        off = Math.ceil(used / 2) * STEP * (used % 2 === 1 ? 1 : -1);
+      }
+    } else {
+      off = sign * (used + 1) * STEP;
+    }
+    off = Math.max(-limit, Math.min(limit, off));
+    if (onSide) {
+      return { x, y: y + off };
+    }
+    return { x: x + off, y };
+  }
+
+  /**
+   * Couple connector between two cards. It always leaves and enters by the card
+   * SIDES: a straight horizontal link when the partners are neighbours on the same
+   * row; a rounded **bridge** lifted just over the row when other cards sit in
+   * between (someone with several spouses whose columns aren't contiguous); an
+   * orthogonal side→side path when the partners are on different rows (a person
+   * paired with their own ancestor). Bridges get one lane each per row so two of
+   * them never share a Y, and both ends are staggered by `anchorAt`.
+   */
+  spouseBarPath(left, right, rects) {
+    const { cardW, cardH } = this.config;
+    const hw = cardW / 2;
+    const hh = cardH / 2;
+    const x1 = left.cx + hw;
+    const x2 = right.cx - hw;
+    const crossRow = left.cy !== right.cy;
+
+    // Only cards strictly between the two inner edges count: the partners' own
+    // rectangles touch x1/x2 without crossing them.
+    const blocked = !crossRow && (rects || []).some(
+      (rc) => rc.t < left.cy && rc.b > left.cy && rc.r > x1 + 1 && rc.l < x2 - 1,
+    );
+
+    // Which way each end leaves its card: a cross-row bar goes towards the other
+    // row, a bridge lifts upwards, a plain neighbour link stays level.
+    let dirL = 0;
+    let dirR = 0;
+    if (crossRow) {
+      dirL = Math.sign(right.cy - left.cy);
+      dirR = Math.sign(left.cy - right.cy);
+    } else if (blocked) {
+      dirL = -1;
+      dirR = -1;
+    }
+    const aL = this.anchorAt(left.id, 'R', dirL, x1, left.cy);
+    const aR = this.anchorAt(right.id, 'L', dirR, x2, right.cy);
+
+    if (crossRow || aL.y !== aR.y) {
+      const midX = (x1 + x2) / 2;
+      return `M ${aL.x} ${aL.y} L ${midX} ${aL.y} L ${midX} ${aR.y} L ${aR.x} ${aR.y}`;
+    }
+    if (!blocked) {
+      return `M ${aL.x} ${aL.y} L ${aR.x} ${aR.y}`;
+    }
+
+    if (!this.bridgeLanes) {
+      this.bridgeLanes = new Map();
+    }
+    const key = Math.round(left.cy);
+    const lane = this.bridgeLanes.get(key) || 0;
+    this.bridgeLanes.set(key, lane + 1);
+
+    const { y } = aL;
+    const gap = 14;
+    const top = left.cy - hh - 16 - lane * 12;
+    const xa = x1 + gap;
+    const xb = x2 - gap;
+    const r = Math.max(2, Math.min(10, gap, (y - top) / 2, Math.abs(xb - xa) / 2));
+    return `M ${x1} ${y} L ${xa - r} ${y} Q ${xa} ${y} ${xa} ${y - r}`
+      + ` L ${xa} ${top + r} Q ${xa} ${top} ${xa + r} ${top}`
+      + ` L ${xb - r} ${top} Q ${xb} ${top} ${xb} ${top + r}`
+      + ` L ${xb} ${y - r} Q ${xb} ${y} ${xb + r} ${y} L ${x2} ${y}`;
+  }
+
+  /**
+   * For every person with children by more than one partner, decide where each
+   * union's filiation trunk starts. The FIRST union keeps the trunk hanging from
+   * the couple bar itself; every extra union drops from the *extra partner's* own
+   * card instead, so several broods never pile up in the same gap.
+   *
+   * @returns {Map<string,string>} family id → xref of the parent to drop from
+   *                               (absent = hang from the couple bar)
+   */
+  // eslint-disable-next-line class-methods-use-this
+  extraSpouseTrunks(families) {
+    const famsOf = new Map();
+    families.forEach((f) => {
+      f.parents.forEach((p) => {
+        if (!famsOf.has(p)) {
+          famsOf.set(p, []);
+        }
+        famsOf.get(p).push(f.id);
+      });
+    });
+
+    const trunkFrom = new Map();
+    families.forEach((f) => {
+      if (f.parents.length < 2) {
+        return;
+      }
+      const [a, b] = f.parents;
+      const na = (famsOf.get(a) || []).length;
+      const nb = (famsOf.get(b) || []).length;
+      // Pivot = the partner shared across unions; the other one is the "extra".
+      let pivot = null;
+      if (na > 1 && na >= nb) {
+        pivot = a;
+      } else if (nb > 1) {
+        pivot = b;
+      }
+      if (!pivot) {
+        return;
+      }
+      if (famsOf.get(pivot)[0] === f.id) {
+        return; // main partner: keep the trunk on the couple bar
+      }
+      trunkFrom.set(f.id, pivot === a ? b : a);
+    });
+    return trunkFrom;
+  }
+
+  /**
+   * Draw one junction per family, honouring the connector convention: the couple
+   * link is a *spouse* segment that leaves and enters the partner cards by their
+   * SIDES (horizontal for a same-row couple, an orthogonal side-to-side path when
+   * the parents sit on different rows — a person paired with their own ancestor),
+   * while filiation is a *lineage* trunk that drops from the couple down to a
+   * shared sibling bus and rises into each child by its TOP edge. Buses that share
+   * a gutter are staggered so several unions never stack on the same Y.
    */
   drawFamilies(families, nodePositions) {
-    const { nodeSize, cardW, cardH } = this.config;
+    const { nodeSize, cardH } = this.config;
     const half = nodeSize / 2;
+    const hh = cardH / 2;
+    const rects = this.cardRects(nodePositions);
+
+    // Give each family a distinct sibling-bus lane within its gutter. Group by hub
+    // row, then spread lanes left→right around the hub Y.
+    const LANE_GAP = 26;
+    const laneY = new Map();
+    const buckets = new Map();
+    families.forEach((f) => {
+      const hub = this.hubPositions ? this.hubPositions.get(f.id) : null;
+      if (!hub) {
+        return;
+      }
+      const key = Math.round(hub.cy);
+      if (!buckets.has(key)) {
+        buckets.set(key, []);
+      }
+      buckets.get(key).push(f.id);
+    });
+    buckets.forEach((ids, key) => {
+      const ordered = ids.slice().sort(
+        (a, b) => this.hubPositions.get(a).cx - this.hubPositions.get(b).cx,
+      );
+      const n = ordered.length;
+      ordered.forEach((id, i) => laneY.set(id, key + (i - (n - 1) / 2) * LANE_GAP));
+    });
+
+    const trunkFrom = this.extraSpouseTrunks(families);
 
     families.forEach((family) => {
-      const parents = family.parents
-        .map((id) => nodePositions[id])
-        .filter(Boolean);
-      const children = family.children
-        .map((id) => nodePositions[id])
-        .filter(Boolean);
-      if (parents.length === 0 || children.length === 0) {
+      const pc = family.parents
+        .filter((id) => nodePositions[id])
+        .map((id) => ({
+          id, cx: nodePositions[id].x + half, cy: nodePositions[id].y + half,
+        }))
+        .sort((a, b) => a.cx - b.cx);
+      const cc = family.children
+        .filter((id) => nodePositions[id])
+        .map((id) => ({
+          id, cx: nodePositions[id].x + half, cy: nodePositions[id].y + half,
+        }));
+      if (pc.length === 0 || cc.length === 0) {
         return;
       }
 
-      const pc = parents.map((p) => ({ cx: p.x + half, cy: p.y + half }));
-      const cc = children.map((c) => ({ cx: c.x + half, cy: c.y + half }));
+      const left = pc[0];
+      const right = pc[pc.length - 1];
+      const twoParents = pc.length >= 2;
+      const sameRow = twoParents && left.cy === right.cy;
+      // Lowest parent — the in-generation one for a cross-row union.
+      const lower = pc.reduce((a, b) => (b.cy > a.cy ? b : a));
 
       const g = document.createElementNS(this.svgNS, 'g');
       g.setAttribute('class', 'itree-family');
 
-      // Origin of descent — the point the children's lines are born from.
-      let ux;
-      let originY;
-      const parentsBottom = Math.max(...pc.map((p) => p.cy)) + (cardH / 2);
-
-      const fan = this.fanByFamily ? this.fanByFamily.get(family.id) : null;
-
-      if (fan && pc.length === 2) {
-        // Additional marriage of a person with several spouses. A straight line
-        // at card height links the person (hub) to this spouse, running BEHIND
-        // the cards in between (families are drawn before nodes, so the cards mask
-        // it — it shows only in the gaps). The lines stack bottom-to-top by
-        // marriage order: the 1st marriage is the adjacent couple bar (at card
-        // centre), the 2nd sits just above it, the 3rd higher, and so on, so they
-        // never overlap. This union's children descend from the spouse's own card.
-        const hubPos = nodePositions[fan.hub];
-        const spouseId = family.parents.find((id) => id !== fan.hub);
-        const spousePos = spouseId != null ? nodePositions[spouseId] : null;
-        const hub = hubPos
-          ? { cx: hubPos.x + half, cy: hubPos.y + half }
-          : { cx: pc[0].cx, cy: pc[0].cy };
-        const sp = spousePos
-          ? { cx: spousePos.x + half, cy: spousePos.y + half }
-          : { cx: pc[pc.length - 1].cx, cy: pc[pc.length - 1].cy };
-        const dir = sp.cx >= hub.cx ? 1 : -1;
-        const lineY = hub.cy - fan.level * 9;
-        const x1 = hub.cx + dir * (cardW / 2);
-        const x2 = sp.cx - dir * (cardW / 2);
-        const line = document.createElementNS(this.svgNS, 'path');
-        line.setAttribute('class', 'itree-edge itree-edge--spouse');
-        line.setAttribute('d', `M ${x1} ${lineY} L ${x2} ${lineY}`);
-        g.appendChild(line);
-        ux = sp.cx;
-        originY = sp.cy + (cardH / 2);
-      } else if (pc.length === 2) {
-        // Couple: a bar links the two inner card edges at their shared centre.
-        // The descent is born at its midpoint.
-        const left = pc[0].cx <= pc[1].cx ? pc[0] : pc[1];
-        const right = pc[0].cx <= pc[1].cx ? pc[1] : pc[0];
-        const barY = (left.cy + right.cy) / 2;
+      // Couple bar — attaches to the SIDES of the partner cards, bridging over any
+      // card that sits between the partners. Drawn before the trunk so the couple
+      // bar owns the un-staggered side anchors.
+      if (twoParents) {
         const bar = document.createElementNS(this.svgNS, 'path');
         bar.setAttribute('class', 'itree-edge itree-edge--spouse');
-        bar.setAttribute('d', `M ${left.cx + cardW / 2} ${barY} L ${right.cx - cardW / 2} ${barY}`);
+        bar.setAttribute('d', this.spouseBarPath(left, right, rects));
         g.appendChild(bar);
-        ux = (left.cx + right.cx) / 2;
-        originY = barY;
-      } else {
-        // Single known parent: descent is born at the card's bottom edge.
-        ux = pc[0].cx;
-        originY = pc[0].cy + (cardH / 2);
       }
 
-      // Straight orthogonal descent from the union to a shared bus above the
-      // children, then a riser to each — corners softly rounded. Reusing the
-      // elbow builder means each child's connector shares the same vertical
-      // stem (drawn over itself) and the same horizontal bus.
-      const childTop = Math.min(...cc.map((c) => c.cy)) - (cardH / 2);
-      const busY = (parentsBottom + childTop) / 2;
+      // Where the filiation trunk starts. An *extra* union drops from the extra
+      // partner's own BOTTOM edge; the main (or only) union hangs from the couple
+      // bar — the centre of the gap between partners for a same-row couple, or the
+      // lower parent's bottom edge otherwise — so it never pierces a card.
+      const extra = trunkFrom.get(family.id);
+      const extraP = extra ? pc.find((p) => p.id === extra) : null;
+      const meanChildX = cc.reduce((s, c) => s + c.cx, 0) / cc.length;
+      let ux;
+      let originY;
+      if (extraP) {
+        const at = this.anchorAt(extraP.id, 'B', meanChildX - extraP.cx, extraP.cx, extraP.cy + hh);
+        ux = at.x;
+        originY = at.y;
+      } else if (sameRow) {
+        ux = (left.cx + right.cx) / 2;
+        originY = left.cy;
+      } else {
+        const at = this.anchorAt(lower.id, 'B', meanChildX - lower.cx, lower.cx, lower.cy + hh);
+        ux = at.x;
+        originY = at.y;
+      }
+
+      // Filiation — trunk down to a staggered sibling bus, then up into each child's
+      // TOP edge, itself staggered by the side the line arrives from.
+      const hub = this.hubPositions ? this.hubPositions.get(family.id) : null;
+      let ly = laneY.get(family.id);
+      if (ly == null) {
+        ly = hub ? hub.cy : originY + hh + 40;
+      }
       cc.forEach((c) => {
-        const endY = c.cy - (cardH / 2);
+        const at = this.anchorAt(c.id, 'T', ux - c.cx, c.cx, c.cy - hh);
+        const busY = Math.min(Math.max(ly, originY + 12), at.y - 6);
         const r = Math.min(
-          12,
-          Math.abs(c.cx - ux) / 2 || 12,
-          Math.max(1, (endY - busY) / 2),
+          10,
+          (Math.abs(at.x - ux) / 2) || 10,
+          Math.max(1, (at.y - busY) / 2),
           Math.max(1, (busY - originY) / 2),
         );
         const path = document.createElementNS(this.svgNS, 'path');
         path.setAttribute('class', 'itree-edge itree-edge--lineage');
-        path.setAttribute('d', this.elbowPath(ux, originY, c.cx, endY, busY, r));
+        path.setAttribute('d', this.elbowPath(ux, originY, at.x, at.y, busY, r));
         g.appendChild(path);
       });
 
@@ -496,7 +622,7 @@ export default class TreeRenderer {
    * top-left corner (cx - nodeSize/2), matching what drawNodes/drawFamilies read.
    */
   calculatePositions(nodesByGen, families = []) {
-    const { siblingSpacing } = this.config;
+    const { colStep, genSpacing, nodeSize } = this.config;
 
     const visibleIds = new Set();
     const genOf = {};
@@ -507,302 +633,320 @@ export default class TreeRenderer {
       });
     });
 
-    const { unionsByParent, familyByChild } = this.indexFamilies(families, visibleIds);
-
     const ctx = {
-      cx: {},
-      placed: new Set(),
-      doneFamilies: new Set(),
-      cursor: 0,
-      U: siblingSpacing,
-      unionsByParent,
-      familyByChild,
-      families,
-      visibleIds,
-      genOf,
-      fan: new Map(),
+      cx: {}, U: colStep, genOf, visibleIds,
     };
 
-    // A. Descendants from the root (authoritative over the generation-0 seam).
-    const root = this.lastRoot;
-    if (root && visibleIds.has(root)) {
-      this.layoutPersonDown(root, ctx);
-    }
+    // Layered (Sugiyama-style) layout over a GENERAL genealogical DAG. We build a
+    // graph of individuals + one union hub per family + dummy nodes for edges
+    // spanning several rows, order each layer to minimise crossings, then solve
+    // X by iterative neighbour-median averaging. Unlike the old tree packer this
+    // makes no assumption that ancestry is a tree: it handles multiple spouses,
+    // multiple parent-families (adoption) and cyclic/cross-generation unions (a
+    // person paired with their own ancestor) — every case degrades to "keep
+    // related nodes close, minimise crossings".
+    const graph = this.buildLayoutGraph(nodesByGen, families, ctx);
+    this.orderLayers(graph);
+    this.assignX(graph, ctx);
 
-    // B. Ancestors above each placed generation-0 anchor. Snapshot the anchors
-    // first, since layoutAncestors adds keys (all in generations above 0).
-    const anchors = Object.keys(ctx.cx).filter((id) => genOf[id] === 0);
-    anchors.forEach((id) => this.layoutAncestors(id, ctx));
+    // Publish union-hub centres so drawFamilies can draw each junction from the
+    // real union point — correct even when the two parents sit on different rows.
+    const half = nodeSize / 2;
+    this.hubPositions = new Map();
+    graph.nodes.forEach((nd) => {
+      if (nd.kind === 'hub' && nd.famId != null) {
+        this.hubPositions.set(nd.famId, { cx: nd.x, cy: nd.rank * genSpacing + half });
+      }
+    });
 
-    // C. Guarantee a minimum horizontal gap on every row.
-    this.resolveRowOverlaps(ctx, nodesByGen);
+    // Publish the dummy-column waypoints of every long edge so drawFamilies can
+    // route a multi-row riser through its reserved lanes instead of cutting
+    // straight across intervening rows. Keyed by family → per parent/child id.
+    this.routeX = new Map();
+    (graph.chains || []).forEach((ch) => {
+      if (ch.fam == null) {
+        return;
+      }
+      if (!this.routeX.has(ch.fam)) {
+        this.routeX.set(ch.fam, { parentPaths: {}, childPaths: {} });
+      }
+      const bucket = this.routeX.get(ch.fam);
+      const xs = ch.dummies.map((id) => graph.byId.get(id).x);
+      (ch.role === 'parent' ? bucket.parentPaths : bucket.childPaths)[ch.end] = xs;
+    });
 
-    // Fanned unions (drawn as raised marriage brackets) resolved during phase A.
-    this.fanByFamily = ctx.fan;
-
-    // D. Emit positions (flat-packing anything the recursion never reached).
+    // Emit the {x, y, node} contract for individuals (hubs/dummies are internal).
     return this.finalizePositions(ctx, nodesByGen);
   }
 
   /**
-   * Index the family list into lookups: every union a person is a parent of
-   * (descent), and the single family a person is a child of (ascent).
+   * Build the layered layout graph: individual nodes (rank = -generation), one
+   * union HUB per family placed on a half-row just below its lowest parent, and
+   * DUMMY nodes splitting any edge that spans more than one adjacent layer. Each
+   * node carries `up`/`down` neighbour ids (all edges point downward) plus an
+   * `order`/`x` slot filled by the ordering and X-assignment passes. A child may
+   * belong to several families (adoption) — it simply gains several hub→child
+   * edges. Returns `{ nodes, byId, ranks, layers }` where `layers[i]` is the
+   * ordered id list at `ranks[i]`.
    */
   // eslint-disable-next-line class-methods-use-this
-  indexFamilies(families, visibleIds) {
-    const unionsByParent = new Map();
-    const familyByChild = new Map();
-
-    families.forEach((f) => {
-      f.parents.forEach((p) => {
-        if (!visibleIds.has(p)) {
-          return;
-        }
-        if (!unionsByParent.has(p)) {
-          unionsByParent.set(p, []);
-        }
-        unionsByParent.get(p).push(f);
-      });
-      f.children.forEach((c) => {
-        if (visibleIds.has(c) && !familyByChild.has(c)) {
-          familyByChild.set(c, f);
-        }
-      });
-    });
-
-    return { unionsByParent, familyByChild };
-  }
-
-  /**
-   * Place a person and their descendants (leaf-packing). Every visible child is
-   * laid out first (recursively) so its subtree occupies a contiguous span; the
-   * person and their spouse(s) are then set to straddle the midpoint of each
-   * union's children. A person heading several unions is flanked
-   * (spouse — person — spouse) and each union's children are recentred under
-   * their own couple midpoint. Returns the {left, right} extent placed.
-   */
-  layoutPersonDown(personId, ctx) {
-    if (ctx.placed.has(personId)) {
-      const x = ctx.cx[personId];
-      return { left: x, right: x };
-    }
-    ctx.placed.add(personId);
-
-    const { U } = ctx;
-    const unions = (ctx.unionsByParent.get(personId) || []).filter(
-      (f) => !ctx.doneFamilies.has(f.id) && f.children.some((c) => ctx.visibleIds.has(c)),
-    );
-
-    if (unions.length === 0) {
-      const x = ctx.cursor;
-      ctx.cursor += U;
-      ctx.cx[personId] = x;
-      return { left: x, right: x };
-    }
-
-    // Lay out each union's children, recording that union's child-span/centre.
-    const infos = [];
-    unions.forEach((f) => {
-      ctx.doneFamilies.add(f.id);
-      let kl = Infinity;
-      let kr = -Infinity;
-      f.children.forEach((c) => {
-        if (!ctx.visibleIds.has(c)) {
-          return;
-        }
-        const span = this.layoutPersonDown(c, ctx);
-        if (span.left < kl) kl = span.left;
-        if (span.right > kr) kr = span.right;
-      });
-      const spouse = f.parents.find((p) => p !== personId && ctx.visibleIds.has(p)) || null;
-      infos.push({
-        family: f, spouse, kl, kr, center: (kl + kr) / 2,
-      });
-    });
-
-    infos.sort((a, b) => a.center - b.center);
-
-    let gl = Infinity;
-    let gr = -Infinity;
-    const acc = (x) => {
-      if (x < gl) gl = x;
-      if (x > gr) gr = x;
+  buildLayoutGraph(nodesByGen, families, ctx) {
+    const { visibleIds } = ctx;
+    const nodes = [];
+    const byId = new Map();
+    const add = (nd) => {
+      nodes.push(nd);
+      byId.set(nd.id, nd);
+      return nd;
     };
 
-    if (infos.length === 1) {
-      const u = infos[0];
-      const person = u.center - U / 2;
-      ctx.cx[personId] = person;
-      acc(person);
-      acc(u.kl);
-      acc(u.kr);
-      if (u.spouse != null && !ctx.placed.has(u.spouse)) {
-        ctx.cx[u.spouse] = u.center + U / 2;
-        ctx.placed.add(u.spouse);
-        acc(ctx.cx[u.spouse]);
-      }
-      return { left: gl, right: gr };
-    }
-
-    // Several unions: the first (leftmost) marriage is an ordinary adjacent
-    // couple — person and spouse side by side, children from their midpoint.
-    // Every additional spouse sits over the centre of its own children and links
-    // back to the person with a straight marriage line at card height that passes
-    // BEHIND the cards in between (see drawFamilies); that union's children
-    // descend from the spouse. So every spouse reads as married to the person,
-    // while each extra spouse's descendants clearly come from that spouse.
-    const primary = infos[0];
-    const person = primary.spouse != null ? primary.center - U / 2 : primary.center;
-    ctx.cx[personId] = person;
-    acc(person);
-    acc(primary.kl);
-    acc(primary.kr);
-    if (primary.spouse != null && !ctx.placed.has(primary.spouse)) {
-      ctx.cx[primary.spouse] = primary.center + U / 2;
-      ctx.placed.add(primary.spouse);
-      acc(primary.center + U / 2);
-    }
-
-    let level = 1;
-    for (let i = 1; i < infos.length; i += 1) {
-      const u = infos[i];
-      if (u.spouse != null && !ctx.placed.has(u.spouse)) {
-        ctx.cx[u.spouse] = u.center;
-        ctx.placed.add(u.spouse);
-      }
-      const spouseCx = u.spouse != null && ctx.cx[u.spouse] != null ? ctx.cx[u.spouse] : u.center;
-      ctx.fan.set(u.family.id, { hub: personId, level });
-      level += 1;
-      acc(spouseCx);
-      acc(u.kl);
-      acc(u.kr);
-    }
-
-    return { left: gl, right: gr };
-  }
-
-  /**
-   * Place the parent couple of an already-positioned person centred over that
-   * person (their union midpoint above the child), then recurse upward.
-   */
-  layoutAncestors(personId, ctx) {
-    const fam = ctx.familyByChild.get(personId);
-    const base = ctx.cx[personId];
-    if (!fam || base == null) {
-      return;
-    }
-    const { U } = ctx;
-    const parents = fam.parents.filter((p) => ctx.visibleIds.has(p));
-
-    if (parents.length === 1) {
-      const p = parents[0];
-      if (!ctx.placed.has(p)) {
-        ctx.cx[p] = base;
-        ctx.placed.add(p);
-        this.layoutAncestors(p, ctx);
-      }
-      return;
-    }
-
-    const [pa, pb] = parents;
-    if (pa != null && !ctx.placed.has(pa)) {
-      ctx.cx[pa] = base - U / 2;
-      ctx.placed.add(pa);
-      this.layoutAncestors(pa, ctx);
-    }
-    if (pb != null && !ctx.placed.has(pb)) {
-      ctx.cx[pb] = base + U / 2;
-      ctx.placed.add(pb);
-      this.layoutAncestors(pb, ctx);
-    }
-  }
-
-  /**
-   * Translate a placed subtree (a person plus all their descendants) by `dx`,
-   * guarding against revisits so implex/cycles terminate.
-   */
-  shiftSubtree(personId, dx, ctx, seen) {
-    if (seen.has(personId) || ctx.cx[personId] == null) {
-      return;
-    }
-    seen.add(personId);
-    ctx.cx[personId] += dx;
-    (ctx.unionsByParent.get(personId) || []).forEach((f) => {
-      f.children.forEach((c) => {
-        if (ctx.visibleIds.has(c)) {
-          this.shiftSubtree(c, dx, ctx, seen);
-        }
-      });
-    });
-  }
-
-  /**
-   * Force a minimum gap of one slot between the cards of every row WITHOUT ever
-   * splitting a couple. A naive per-card push would shove one parent right while
-   * leaving their partner behind, so two ancestor couples that meet (e.g. the
-   * paternal and maternal grandparents pressed together above a narrow couple)
-   * would interleave and their union bars would stamp across foreign cards.
-   *
-   * Instead, co-parents sharing a row are welded into a rigid block (union-find
-   * over the family list); blocks are ordered left→right by their leftmost card
-   * and any that crowd the previous block are shifted whole, preserving each
-   * couple's internal offset. Couples therefore stay adjacent; only the gaps
-   * between distinct unions grow.
-   */
-  // eslint-disable-next-line class-methods-use-this
-  resolveRowOverlaps(ctx, nodesByGen) {
-    const { U, families } = ctx;
-
-    // Union-find over person ids; co-parents of one family on the same row weld.
-    const parent = new Map();
-    const ensure = (x) => { if (!parent.has(x)) parent.set(x, x); };
-    const find = (x) => {
-      let r = x;
-      while (parent.get(r) !== r) r = parent.get(r);
-      let cur = x;
-      while (parent.get(cur) !== r) {
-        const next = parent.get(cur);
-        parent.set(cur, r);
-        cur = next;
-      }
-      return r;
-    };
-    const union = (a, b) => { ensure(a); ensure(b); parent.set(find(a), find(b)); };
-
-    families.forEach((f) => {
-      const ps = f.parents.filter((p) => ctx.cx[p] != null);
-      for (let i = 1; i < ps.length; i += 1) {
-        if (ctx.genOf[ps[i]] === ctx.genOf[ps[0]]) union(ps[0], ps[i]);
-      }
-    });
-
+    // Individuals: rank = -generation (ancestors up, descendants down).
     Object.keys(nodesByGen).forEach((gen) => {
-      const ids = nodesByGen[gen].filter((n) => ctx.cx[n.id] != null).map((n) => n.id);
-      if (ids.length === 0) return;
+      const rank = -parseInt(gen, 10);
+      nodesByGen[gen].forEach((n) => add({
+        id: n.id, kind: 'ind', rank, up: [], down: [], x: 0, order: 0, prio: 1, famId: null,
+      }));
+    });
 
-      const groups = new Map();
-      ids.forEach((id) => {
-        ensure(id);
-        const root = find(id);
-        if (!groups.has(root)) groups.set(root, []);
-        groups.get(root).push(id);
+    // Promote parents strictly above their children by longest-path relaxation
+    // over the filiation DAG (seeded by -generation). Someone who is a parent of a
+    // person in their own row — e.g. paired with their own ancestor, so both are
+    // the root's spouse at gen 0 — is lifted a row, so every parent→child link
+    // reads top→down instead of sideways. Filiation is acyclic (nobody descends
+    // from themselves), so relaxing "parent must sit ≥1 row above each child"
+    // converges; we only ever move parents up, never push children down.
+    const filEdges = [];
+    families.forEach((f) => {
+      const ps = f.parents.filter((p) => visibleIds.has(p) && byId.has(p));
+      const cs = f.children.filter((c) => visibleIds.has(c) && byId.has(c));
+      ps.forEach((p) => cs.forEach((c) => filEdges.push([p, c])));
+    });
+    let moved = true;
+    let guard = 0;
+    while (moved && guard <= nodes.length) {
+      moved = false;
+      guard += 1;
+      for (let e = 0; e < filEdges.length; e += 1) {
+        const pn = byId.get(filEdges[e][0]);
+        const cn = byId.get(filEdges[e][1]);
+        if (pn.rank >= cn.rank) {
+          pn.rank = cn.rank - 1;
+          moved = true;
+        }
+      }
+    }
+    ctx.rankOf = {};
+    nodes.forEach((nd) => {
+      if (nd.kind === 'ind') {
+        ctx.rankOf[nd.id] = nd.rank;
+      }
+    });
+
+    // One union hub per family, on a half-row just below its lowest parent.
+    const rawEdges = [];
+    families.forEach((f) => {
+      const parents = f.parents.filter((p) => visibleIds.has(p) && byId.has(p));
+      const kids = f.children.filter((c) => visibleIds.has(c) && byId.has(c));
+      if (parents.length === 0 || kids.length === 0) {
+        return;
+      }
+      const hubRank = Math.max(...parents.map((p) => byId.get(p).rank)) + 0.5;
+      const hubId = `__hub_${f.id}`;
+      add({
+        id: hubId, kind: 'hub', rank: hubRank, up: [], down: [], x: 0, order: 0, prio: 3, famId: f.id,
       });
+      parents.forEach((p) => rawEdges.push({
+        a: p, b: hubId, fam: f.id, role: 'parent', end: p,
+      }));
+      kids.forEach((c) => rawEdges.push({
+        a: hubId, b: c, fam: f.id, role: 'child', end: c,
+      }));
+    });
 
-      const blocks = [...groups.values()].map((members) => {
-        const xs = members.map((id) => ctx.cx[id]);
-        return { members, min: Math.min(...xs), max: Math.max(...xs) };
+    // Discrete layers = the sorted set of ranks actually used.
+    const ranks = [...new Set(nodes.map((nd) => nd.rank))].sort((a, b) => a - b);
+    const rankIndex = new Map(ranks.map((r, i) => [r, i]));
+
+    // Chain every edge across adjacent layers, inserting dummies for long spans.
+    const link = (aId, bId) => {
+      byId.get(aId).down.push(bId);
+      byId.get(bId).up.push(aId);
+    };
+    let dseq = 0;
+    const chains = [];
+    rawEdges.forEach(({
+      a: aId, b: bId, fam, role, end,
+    }) => {
+      const upId = byId.get(aId).rank <= byId.get(bId).rank ? aId : bId;
+      const lowId = upId === aId ? bId : aId;
+      const iTop = rankIndex.get(byId.get(upId).rank);
+      const iBot = rankIndex.get(byId.get(lowId).rank);
+      const dummies = [];
+      if (iBot - iTop <= 1) {
+        link(upId, lowId);
+      } else {
+        let prev = upId;
+        for (let i = iTop + 1; i < iBot; i += 1) {
+          const dId = `__d${dseq}`;
+          dseq += 1;
+          add({
+            id: dId, kind: 'dummy', rank: ranks[i], up: [], down: [], x: 0, order: 0, prio: 2, famId: null,
+          });
+          link(prev, dId);
+          prev = dId;
+          dummies.push(dId);
+        }
+        link(prev, lowId);
+      }
+      // Dummy ids ordered top→bottom; store nearest-the-endpoint-first so the
+      // renderer can walk from the parent/child toward the hub.
+      const ordered = end === upId ? dummies : [...dummies].reverse();
+      chains.push({
+        fam, role, end, dummies: ordered,
       });
-      blocks.sort((a, b) => a.min - b.min);
+    });
 
-      for (let i = 1; i < blocks.length; i += 1) {
-        const prev = blocks[i - 1];
-        const cur = blocks[i];
-        const needed = prev.max + U;
-        if (cur.min < needed) {
-          const dx = needed - cur.min;
-          cur.members.forEach((id) => { ctx.cx[id] += dx; });
-          cur.min += dx;
-          cur.max += dx;
+    // Bucket ids into ordered layer arrays (seed order = insertion order).
+    const layers = ranks.map(() => []);
+    nodes.forEach((nd) => layers[rankIndex.get(nd.rank)].push(nd.id));
+
+    return {
+      nodes, byId, ranks, layers, chains,
+    };
+  }
+
+  /**
+   * Median of a numeric array (average of the two middle values for an even
+   * count). Returns null for an empty array so callers can fall back to the
+   * node's current position. Used by both the ordering and X-assignment passes.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  medianOf(values) {
+    if (values.length === 0) {
+      return null;
+    }
+    const s = [...values].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+
+  /**
+   * Order nodes within every layer to minimise edge crossings (Sugiyama median
+   * heuristic). Repeated down/up sweeps sort each layer by the median order of
+   * each node's neighbours in the already-processed adjacent layer; dummy nodes
+   * flow in the stream so long edges stay straight. Mutates `graph.layers` and
+   * each node's `order`.
+   */
+  orderLayers(graph) {
+    const { layers, byId } = graph;
+    layers.forEach((layer) => layer.forEach((id, i) => { byId.get(id).order = i; }));
+
+    const SWEEPS = 6;
+    for (let s = 0; s < SWEEPS; s += 1) {
+      const downward = s % 2 === 0;
+      for (let k = 0; k < layers.length; k += 1) {
+        const li = downward ? k : layers.length - 1 - k;
+        const layer = layers[li];
+        const key = new Map();
+        layer.forEach((id) => {
+          const nd = byId.get(id);
+          const neigh = downward ? nd.up : nd.down;
+          const m = this.medianOf(neigh.map((nid) => byId.get(nid).order));
+          key.set(id, m == null ? nd.order : m);
+        });
+        const decorated = layer.map((id, i) => [id, i]);
+        decorated.sort((p, q) => (key.get(p[0]) - key.get(q[0])) || (p[1] - q[1]));
+        layers[li] = decorated.map((p) => p[0]);
+        layers[li].forEach((id, i) => { byId.get(id).order = i; });
+      }
+    }
+  }
+
+  /**
+   * Assign an X centre to every node given the crossing-minimised order. We seed
+   * each layer at `order * U`, then run alternating up/down sweeps of iterative
+   * neighbour-median averaging: on each sweep a node is pulled toward the median
+   * X of its neighbours in the reference layer, clamped by its left/right
+   * neighbours so the row order and minimum gap `U` are never violated. This
+   * converges to parents centred over children, couples straddling their hub and
+   * long (dummy) edges kept straight. A final compaction guarantees the gap.
+   * Individual centres are written into `ctx.cx` for finalizePositions; hub and
+   * dummy X live on the graph nodes for the renderer.
+   */
+  assignX(graph, ctx) {
+    const { layers, byId } = graph;
+    const { U } = ctx;
+
+    layers.forEach((layer) => layer.forEach((id, i) => { byId.get(id).x = i * U; }));
+
+    const ITER = 8;
+    for (let it = 0; it < ITER; it += 1) {
+      const useUp = it % 2 === 0;
+      for (let k = 0; k < layers.length; k += 1) {
+        const li = useUp ? k : layers.length - 1 - k;
+        const order = layers[li];
+        // Left→right: pull toward the neighbour median without crossing the left.
+        for (let i = 0; i < order.length; i += 1) {
+          const nd = byId.get(order[i]);
+          const neigh = useUp ? nd.up : nd.down;
+          const want = this.medianOf(neigh.map((nid) => byId.get(nid).x));
+          const minX = i === 0 ? -Infinity : byId.get(order[i - 1]).x + U;
+          nd.x = Math.max(minX, want == null ? nd.x : want);
+        }
+        // Right→left: same, bounded by the right node, keeping the row ordered.
+        for (let i = order.length - 1; i >= 0; i -= 1) {
+          const nd = byId.get(order[i]);
+          const neigh = useUp ? nd.up : nd.down;
+          const want = this.medianOf(neigh.map((nid) => byId.get(nid).x));
+          const maxX = i === order.length - 1 ? Infinity : byId.get(order[i + 1]).x - U;
+          const minX = i === 0 ? -Infinity : byId.get(order[i - 1]).x + U;
+          nd.x = Math.max(minX, Math.min(maxX, want == null ? nd.x : want));
+        }
+      }
+    }
+
+    // Snap every node onto an integer column of the shared grid: one node per
+    // (row, col) cell, columns strictly increasing within a row. This turns the
+    // continuous solve into a clean lattice so risers are exact vertical lanes
+    // and no two cards share a column in the same row.
+    layers.forEach((layer) => {
+      let prevCol = -Infinity;
+      layer.forEach((id) => {
+        const nd = byId.get(id);
+        let col = Math.round(nd.x / U);
+        if (col <= prevCol) {
+          col = prevCol + 1;
+        }
+        prevCol = col;
+        nd.col = col;
+        nd.x = col * U;
+      });
+    });
+
+    this.compactLayers(graph, U);
+
+    layers.forEach((layer) => layer.forEach((id) => {
+      const nd = byId.get(id);
+      if (nd.kind === 'ind') {
+        ctx.cx[nd.id] = nd.x;
+      }
+    }));
+  }
+
+  /**
+   * Final safety pass: sweep each layer left→right and push any node that sits
+   * closer than `U` to its left neighbour, so no two cards ever overlap while the
+   * solved order is preserved.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  compactLayers(graph, U) {
+    const { layers, byId } = graph;
+    layers.forEach((layer) => {
+      for (let i = 1; i < layer.length; i += 1) {
+        const a = byId.get(layer[i - 1]);
+        const b = byId.get(layer[i]);
+        if (b.x < a.x + U) {
+          b.x = a.x + U;
         }
       }
     });
@@ -817,18 +961,26 @@ export default class TreeRenderer {
     const { genSpacing, nodeSize } = this.config;
     const half = nodeSize / 2;
     const positions = {};
+    const rankOf = ctx.rankOf || {};
 
+    // Group visible nodes by their filiation RANK (promoted), not the raw backend
+    // generation: a parent lifted above a same-generation partner now sits on its
+    // own row. y is derived from that rank so the promotion is what the eye sees.
+    const byRow = new Map();
     Object.keys(nodesByGen).forEach((gen) => {
-      const y = -parseInt(gen, 10) * genSpacing;
-      const placed = [];
-      const unplaced = [];
       nodesByGen[gen].forEach((n) => {
-        if (ctx.cx[n.id] != null) {
-          placed.push(n);
-        } else {
-          unplaced.push(n);
+        const r = rankOf[n.id] != null ? rankOf[n.id] : -parseInt(gen, 10);
+        if (!byRow.has(r)) {
+          byRow.set(r, []);
         }
+        byRow.get(r).push(n);
       });
+    });
+
+    byRow.forEach((rowNodes, r) => {
+      const y = r * genSpacing;
+      const placed = rowNodes.filter((n) => ctx.cx[n.id] != null);
+      const unplaced = rowNodes.filter((n) => ctx.cx[n.id] == null);
 
       placed.forEach((n) => {
         positions[n.id] = { x: ctx.cx[n.id] - half, y, node: n };
@@ -854,9 +1006,10 @@ export default class TreeRenderer {
    * Draw edges between nodes
    */
   drawEdges(edges, nodePositions, couplePairs, hasFamilies) {
-    const { nodeSize, cardW, cardH } = this.config;
+    const { nodeSize, cardH } = this.config;
     const half = nodeSize / 2;
     const pairs = couplePairs || new Set();
+    const rects = this.cardRects(nodePositions);
 
     // Draw parent-child edges first (below), then couple/sibling links on top.
     const kindOrder = { SPOUSE: 2, SIBLING: 2 };
@@ -875,18 +1028,16 @@ export default class TreeRenderer {
       const toPos = nodePositions[edge.to];
       if (!fromPos || !toPos) return;
 
-      const a = { cx: fromPos.x + half, cy: fromPos.y + half };
-      const b = { cx: toPos.x + half, cy: toPos.y + half };
+      const a = { id: edge.from, cx: fromPos.x + half, cy: fromPos.y + half };
+      const b = { id: edge.to, cx: toPos.x + half, cy: toPos.y + half };
       const path = document.createElementNS(this.svgNS, 'path');
 
       if (edge.kind === 'SPOUSE' || edge.kind === 'SIBLING') {
-        // Same generation: connect the nearest vertical card edges horizontally.
+        // Same convention as a family couple bar: leave and enter by the card
+        // SIDES, bridging over any card that sits in between.
         const left = a.cx <= b.cx ? a : b;
         const right = a.cx <= b.cx ? b : a;
-        const y = (left.cy + right.cy) / 2;
-        const x1 = left.cx + (cardW / 2);
-        const x2 = right.cx - (cardW / 2);
-        path.setAttribute('d', `M ${x1} ${left.cy} L ${x1} ${y} L ${x2} ${y} L ${x2} ${right.cy}`);
+        path.setAttribute('d', this.spouseBarPath(left, right, rects));
         path.setAttribute(
           'class',
           edge.kind === 'SPOUSE' ? 'itree-edge itree-edge--spouse' : 'itree-edge itree-edge--sibling',
@@ -896,15 +1047,16 @@ export default class TreeRenderer {
           return;
         }
       } else {
-        // Parent/child: straight orthogonal connector with softly rounded
-        // corners, from the upper card's bottom to the lower card's top.
+        // Parent/child: orthogonal connector with softly rounded corners, from the
+        // upper card's BOTTOM to the lower card's TOP, both anchors staggered by the
+        // side the line runs off to.
         const upper = a.cy <= b.cy ? a : b;
         const lower = a.cy <= b.cy ? b : a;
-        const startY = upper.cy + (cardH / 2);
-        const endY = lower.cy - (cardH / 2);
-        const midY = (startY + endY) / 2;
-        const r = Math.min(12, Math.abs(lower.cx - upper.cx) / 2, (endY - startY) / 2);
-        path.setAttribute('d', this.elbowPath(upper.cx, startY, lower.cx, endY, midY, r));
+        const from = this.anchorAt(upper.id, 'B', lower.cx - upper.cx, upper.cx, upper.cy + cardH / 2);
+        const to = this.anchorAt(lower.id, 'T', upper.cx - lower.cx, lower.cx, lower.cy - cardH / 2);
+        const midY = (from.y + to.y) / 2;
+        const r = Math.min(12, Math.abs(to.x - from.x) / 2, (to.y - from.y) / 2);
+        path.setAttribute('d', this.elbowPath(from.x, from.y, to.x, to.y, midY, r));
         path.setAttribute('class', 'itree-edge itree-edge--lineage');
       }
 
