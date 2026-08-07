@@ -920,6 +920,19 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
       color: #201603;
       background: $brass;
     }
+
+    // Delete person: red pill, same shape as its siblings.
+    &--danger {
+      color: #e08585;
+      border-color: rgba(224, 133, 133, 0.5);
+
+      &:hover,
+      &:focus-visible {
+        color: #fff;
+        background: #a83a3a;
+        border-color: #a83a3a;
+      }
+    }
   }
 
   &__restricted {
@@ -992,6 +1005,12 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   gap: 0.15rem 0.5rem;
   padding: 0.4rem 1.6rem 0.4rem 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+
+  // Fact awaiting moderation: amber tick along the row's left edge.
+  &.is-pending {
+    padding-left: 0.45rem;
+    box-shadow: inset 3px 0 0 rgba(217, 164, 65, 0.75);
+  }
 
   &__label {
     flex: 0 0 100%;
@@ -1115,6 +1134,12 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
       height: 8px;
       background: $brass;
       border-radius: 50%;
+    }
+
+    // Fact awaiting moderation: hollow dashed dot on the timeline spine.
+    &.is-pending::before {
+      background: transparent;
+      border: 2px dashed $brass;
     }
   }
 
@@ -1639,6 +1664,15 @@ $sex-colors: (
     opacity: 0.9;
   }
 
+  // Record with unapproved changes (only editors see them merged in): a
+  // dashed amber outline. Combined with --selected below, the selection's
+  // stroke wins but the dashes remain visible.
+  &--pending .itree-card {
+    stroke: $brass;
+    stroke-width: 2;
+    stroke-dasharray: 6 4;
+  }
+
   // Currently selected person (the panel's subject, i.e. the "principal") — the
   // sole highlight. Same size as the rest so it never hides the spouse link; it
   // is set apart by a golden border and a shadow that slowly breathes in and out.
@@ -1923,6 +1957,11 @@ $sex-colors: (
       border: 2px solid $brass-strong;
       box-shadow: 0 0 5px rgba(224, 164, 25, 0.7);
     }
+
+    &--pending {
+      background: transparent;
+      border: 2px dashed $brass;
+    }
   }
 
   &__line {
@@ -2005,6 +2044,869 @@ $sex-colors: (
   }
 }
 
+// Edit form popup — modal dialog on <body>, above the fullscreen overlay
+// (z 1055) but below the toast stack (z 1060).
+.itree-form-popup {
+  position: fixed;
+  inset: 0;
+  z-index: 1058;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 11, 16, 0.55);
+  font-family: $sans;
+
+  &__dialog {
+    // Column flex + scroll INSIDE __body: the head (title + ×) never scrolls.
+    display: flex;
+    flex-direction: column;
+    width: min(460px, 100%);
+    max-height: calc(100vh - 48px);
+    overflow: hidden;
+    color: #f4ecda;
+    background: #141a22;
+    border: 1px solid rgba(217, 164, 65, 0.45);
+    border-radius: 10px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+
+  // Multi-tab advanced editor: FIXED height so switching tabs never resizes
+  // the dialog (normal popups keep auto height, capped by max-height above).
+  &__dialog--wide {
+    width: min(640px, 100%);
+    height: min(720px, calc(100vh - 48px));
+  }
+
+  // Keep the advanced editor's tab bar visible while the pane scrolls.
+  &__dialog--wide .itree-tabs__bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #141a22;
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0.8rem 1rem 0.6rem;
+    border-bottom: 1px solid rgba(217, 164, 65, 0.25);
+  }
+
+  &__title {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  &__close {
+    padding: 0 6px;
+    font-size: 1.3rem;
+    line-height: 1;
+    color: rgba(244, 236, 218, 0.65);
+    background: none;
+    border: 0;
+    cursor: pointer;
+
+    &:hover {
+      color: #f4ecda;
+    }
+  }
+
+  &__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0.9rem 1rem 1rem;
+  }
+}
+
+// Shared styles for the local edit forms.
+.itree-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  font-size: 0.85rem;
+
+  &__row {
+    display: flex;
+    gap: 0.7rem;
+
+    > * {
+      flex: 1 1 0;
+    }
+  }
+
+  &__field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+  }
+
+  &__label {
+    font-size: 0.75rem;
+    color: rgba(244, 236, 218, 0.75);
+  }
+
+  &__input {
+    width: 100%;
+    padding: 0.4rem 0.55rem;
+    font: inherit;
+    color: #f4ecda;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(244, 236, 218, 0.25);
+    border-radius: 6px;
+
+    &:focus {
+      outline: none;
+      border-color: $brass;
+      box-shadow: 0 0 0 2px rgba(217, 164, 65, 0.25);
+    }
+
+    // Live GEDCOM date validation (DateField.js).
+    &.is-invalid,
+    &.is-invalid:focus {
+      border-color: #e08585;
+      box-shadow: 0 0 0 2px rgba(224, 133, 133, 0.2);
+    }
+  }
+
+  &__hint-error {
+    margin: 0;
+    font-size: 0.72rem;
+    color: #e08585;
+  }
+
+  // Date input + calendar toggle; also the mini calendar's anchor.
+  &__date {
+    position: relative;
+    display: flex;
+    gap: 0.3rem;
+    align-items: center;
+  }
+
+  &__date-btn {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    color: #7f8b98;
+    background: none;
+    border: 1px solid rgba(244, 236, 218, 0.25);
+    border-radius: 6px;
+    cursor: pointer;
+    transition: color 0.12s ease, background 0.12s ease;
+
+    &:hover,
+    &:focus-visible {
+      color: $brass-strong;
+      background: rgba(217, 164, 65, 0.16);
+    }
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+  }
+
+  &__group {
+    margin: 0;
+    padding: 0.6rem 0.7rem 0.7rem;
+    border: 1px solid rgba(244, 236, 218, 0.18);
+    border-radius: 8px;
+  }
+
+  &__legend {
+    padding: 0 0.3rem;
+    font-size: 0.78rem;
+    color: $brass-strong;
+  }
+
+  &__collapse {
+    padding: 0.6rem 0.7rem 0;
+    border: 1px solid rgba(244, 236, 218, 0.18);
+    border-radius: 8px;
+
+    > summary {
+      margin: 0 0 0.4rem;
+      cursor: pointer;
+      list-style: revert;
+    }
+
+    &[open] {
+      padding-bottom: 0.7rem;
+    }
+  }
+
+  &__notice {
+    margin: 0;
+    padding: 0.5rem 0.7rem;
+    font-size: 0.8rem;
+    color: #e8d9b0;
+    background: rgba(217, 164, 65, 0.12);
+    border: 1px solid rgba(217, 164, 65, 0.35);
+    border-radius: 6px;
+  }
+
+  &__error {
+    margin: 0;
+    font-size: 0.8rem;
+    color: #e08585;
+  }
+
+  &__footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    margin-top: 0.2rem;
+  }
+
+  &__btn {
+    padding: 0.4rem 1rem;
+    font: inherit;
+    color: #f4ecda;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(244, 236, 218, 0.25);
+    border-radius: 999px;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+
+    &--primary {
+      color: #1a1408;
+      background: $brass;
+      border-color: $brass;
+
+      &:hover {
+        background: $brass-strong;
+      }
+    }
+
+    // Secondary variant of the primary ("Save and add more details"):
+    // same brass border, transparent fill, so plain Save stays dominant.
+    &--outline {
+      color: $brass-strong;
+      background: transparent;
+      border-color: $brass;
+
+      &:hover {
+        background: rgba(217, 164, 65, 0.16);
+      }
+    }
+
+    // Destructive confirmations (delete person, unlink).
+    &--danger {
+      color: #fff;
+      background: #a83a3a;
+      border-color: #a83a3a;
+
+      &:hover {
+        background: #c04848;
+      }
+    }
+
+    // Destructive but not final (per-relative unlink pills of the Family
+    // tab): red outline, filled softly on hover.
+    &--danger-outline {
+      color: #e08585;
+      background: transparent;
+      border-color: #e08585;
+
+      &:hover {
+        background: rgba(168, 58, 58, 0.18);
+      }
+    }
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+  }
+}
+
+// Mini calendar popover of the GEDCOM date fields (DateField.js). Anchored
+// to .itree-form__date; z-index only needs to beat siblings inside the form.
+.itree-dpick {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  display: none;
+  width: 230px;
+  padding: 0.5rem;
+  background: #141a22;
+  border: 1px solid rgba(217, 164, 65, 0.45);
+  border-radius: 8px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+
+  &.is-open {
+    display: block;
+  }
+
+  // Flipped anchor (set by DateField.js) when right-anchoring would clip the
+  // popover past the left edge of a scroll container (side panel editor).
+  &--left {
+    right: auto;
+    left: 0;
+  }
+
+  &__head {
+    display: flex;
+    gap: 2px;
+    align-items: center;
+    margin-bottom: 0.4rem;
+  }
+
+  // Now a <button>: toggles the month/year jump panel.
+  &__title {
+    flex: 1 1 auto;
+    padding: 0.1rem 0.2rem;
+    font: inherit;
+    font-size: 0.78rem;
+    color: $brass-strong;
+    text-align: center;
+    background: none;
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(217, 164, 65, 0.14);
+    }
+  }
+
+  // Month/year wheel panel shown in place of the day grid (same footprint).
+  &__jump {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: stretch;
+    justify-content: center;
+    min-height: 178px;
+    padding: 0.3rem 0.2rem;
+  }
+
+  &__wheel {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 0.15rem;
+    align-items: center;
+    justify-content: center;
+    padding: 0.3rem 0.2rem;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(217, 164, 65, 0.25);
+    border-radius: 8px;
+  }
+
+  &__wheel-label {
+    font-size: 0.65rem;
+    color: rgba(244, 236, 218, 0.5);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  &__wheel-btn {
+    padding: 0.1rem 0.6rem;
+    font: inherit;
+    font-size: 0.7rem;
+    line-height: 1.2;
+    color: rgba(244, 236, 218, 0.7);
+    background: none;
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+
+    &:hover {
+      color: #f4ecda;
+      background: rgba(217, 164, 65, 0.18);
+    }
+  }
+
+  // Shared by the month value (div) and the year <input>.
+  &__wheel-value {
+    width: 100%;
+    padding: 0.15rem 0;
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: $brass-strong;
+    text-align: center;
+    background: none;
+    border: 0;
+    border-radius: 4px;
+
+    &:focus {
+      outline: 1px solid rgba(217, 164, 65, 0.6);
+    }
+  }
+
+  input.itree-dpick__wheel-value {
+    max-width: 5ch;
+    background: rgba(0, 0, 0, 0.25);
+  }
+
+  &__done {
+    flex: 1 1 100%;
+    padding: 0.25rem 0.6rem;
+    font: inherit;
+    font-size: 0.75rem;
+    color: #141a22;
+    background: $brass-strong;
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+
+    &:hover {
+      filter: brightness(1.08);
+    }
+  }
+
+  &__nav {
+    flex: 0 0 auto;
+    padding: 0.1rem 0.4rem;
+    font: inherit;
+    font-size: 0.8rem;
+    line-height: 1.2;
+    color: rgba(244, 236, 218, 0.7);
+    background: none;
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+
+    &:hover {
+      color: #f4ecda;
+      background: rgba(255, 255, 255, 0.08);
+    }
+  }
+
+  &__grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+  }
+
+  &__dow {
+    font-size: 0.65rem;
+    color: rgba(244, 236, 218, 0.5);
+    text-align: center;
+  }
+
+  &__day {
+    padding: 0.25rem 0;
+    font: inherit;
+    font-size: 0.75rem;
+    color: #f4ecda;
+    text-align: center;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(217, 164, 65, 0.18);
+    }
+
+    &.is-today {
+      border-color: rgba(217, 164, 65, 0.5);
+    }
+  }
+}
+
+// Tab bar of the create/link popup (New person | Link existing).
+.itree-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+
+  &__bar {
+    display: flex;
+    gap: 0.2rem;
+    border-bottom: 1px solid rgba(244, 236, 218, 0.18);
+  }
+
+  &__tab {
+    padding: 0.35rem 0.8rem;
+    font: inherit;
+    font-size: 0.82rem;
+    color: rgba(244, 236, 218, 0.7);
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+
+    &:hover {
+      color: #f4ecda;
+    }
+
+    &.is-active {
+      color: $brass-strong;
+      border-bottom-color: $brass;
+    }
+  }
+
+  // The advanced editor's "Eliminar" tab reads as dangerous at a glance.
+  &__tab--danger {
+    color: #e08585;
+
+    &:hover {
+      color: #fff;
+    }
+
+    &.is-active {
+      color: #fff;
+      border-bottom-color: #c04848;
+    }
+  }
+}
+
+// ────────────────────────────────────────────────────────────────
+//  Advanced edit popup (Datos / Eventos / Familia / Eliminar)
+// ────────────────────────────────────────────────────────────────
+
+.itree-adv {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  font-size: 0.85rem;
+
+  &__rows {
+    display: flex;
+    flex-direction: column;
+  }
+
+  &__row {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.45rem 0.1rem;
+    border-bottom: 1px solid rgba(244, 236, 218, 0.12);
+
+    &.is-editing {
+      display: block;
+      padding: 0.55rem 0.1rem;
+    }
+  }
+
+  &__row-label {
+    flex: 0 0 auto;
+    min-width: 7.5rem;
+    font-size: 0.78rem;
+    color: rgba(244, 236, 218, 0.75);
+  }
+
+  &__row-value {
+    flex: 1 1 auto;
+    font-size: 0.85rem;
+    color: #f4ecda;
+  }
+
+  &__row-pending {
+    flex: 0 0 auto;
+    font-size: 0.7rem;
+    color: $brass-strong;
+  }
+
+  // Family tab: one button per relative kind.
+  &__grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.6rem;
+  }
+
+  &__hint {
+    margin: 0;
+    font-size: 0.75rem;
+    color: rgba(176, 190, 210, 0.85);
+  }
+
+  &__section-title {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: $brass-strong;
+  }
+
+  // Bottom "delete person" zone of the red tab.
+  &__danger {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    align-items: flex-start;
+    padding: 0.7rem 0.8rem;
+    background: rgba(168, 58, 58, 0.08);
+    border: 1px solid rgba(224, 133, 133, 0.4);
+    border-radius: 8px;
+
+    .itree-adv__section-title {
+      color: #e08585;
+    }
+  }
+
+  // Unlink pills of the Family tab: same grid as the creation buttons but
+  // labels carry a name, so let them wrap and shrink a little.
+  &__grid .itree-form__btn--danger-outline {
+    padding: 0.3rem 0.7rem;
+    font-size: 0.78rem;
+  }
+}
+
+// Incremental person picker of the "link existing" pane.
+.itree-psearch {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+
+  &__list {
+    max-height: 200px;
+    margin: 0;
+    padding: 0.25rem;
+    overflow-y: auto;
+    list-style: none;
+    background: #10151c;
+    border: 1px solid rgba(244, 236, 218, 0.25);
+    border-radius: 8px;
+  }
+
+  &__item,
+  &__more {
+    display: block;
+    width: 100%;
+    padding: 0.35rem 0.5rem;
+    font: inherit;
+    font-size: 0.82rem;
+    color: #f4ecda;
+    text-align: left;
+    background: none;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+
+    &:hover,
+    &.is-active {
+      background: rgba(217, 164, 65, 0.18);
+    }
+  }
+
+  &__more {
+    color: $brass-strong;
+  }
+
+  &__status {
+    margin: 0;
+    font-size: 0.78rem;
+    color: rgba(244, 236, 218, 0.65);
+  }
+
+  &__picked {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    padding: 0.35rem 0.55rem;
+    background: rgba(217, 164, 65, 0.12);
+    border: 1px solid rgba(217, 164, 65, 0.35);
+    border-radius: 6px;
+  }
+
+  &__picked-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 0.84rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__change {
+    flex: 0 0 auto;
+    padding: 0.15rem 0.6rem;
+    font: inherit;
+    font-size: 0.75rem;
+    color: #f4ecda;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(244, 236, 218, 0.25);
+    border-radius: 999px;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+  }
+}
+
+// Edit-operation toast stack — fixed bottom-right on <body>, above the
+// fullscreen overlay (z 1055) and its loading veil (z 1056).
+.itree-toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1060;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 32px));
+  font-family: $sans;
+
+  &__item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 0.55rem 0.7rem;
+    font-size: 0.82rem;
+    line-height: 1.35;
+    color: #f4ecda;
+    background: rgba(15, 20, 27, 0.94);
+    border: 1px solid rgba(217, 164, 65, 0.45);
+    border-left: 3px solid $brass;
+    border-radius: 8px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+
+    &--success {
+      border-left-color: #58b368;
+    }
+
+    &--pending {
+      border-left-color: #e8b962;
+    }
+
+    &--error {
+      border-left-color: #d05a5a;
+    }
+  }
+
+  &__icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    margin-top: 1px;
+
+    .itree-toasts__item--success & {
+      color: #58b368;
+    }
+
+    .itree-toasts__item--pending & {
+      color: #e8b962;
+    }
+
+    .itree-toasts__item--error & {
+      color: #d05a5a;
+    }
+  }
+
+  &__spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(244, 236, 218, 0.25);
+    border-top-color: $brass-strong;
+    border-radius: 50%;
+    animation: itree-toast-spin 0.8s linear infinite;
+
+    @media (prefers-reduced-motion: reduce) {
+      animation-duration: 1.6s;
+    }
+  }
+
+  &__text {
+    flex: 1 1 auto;
+    word-break: break-word;
+  }
+
+  &__actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    gap: 6px;
+  }
+
+  &__action {
+    padding: 0.15rem 0.55rem;
+    font: inherit;
+    font-size: 0.78rem;
+    color: #1a1408;
+    background: $brass;
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+
+    &:hover {
+      background: $brass-strong;
+    }
+  }
+
+  &__close {
+    flex: 0 0 auto;
+    margin: -2px -2px 0 0;
+    padding: 0 4px;
+    font-size: 1rem;
+    line-height: 1;
+    color: rgba(244, 236, 218, 0.65);
+    background: none;
+    border: 0;
+    cursor: pointer;
+
+    &:hover {
+      color: #f4ecda;
+    }
+  }
+}
+
+@keyframes itree-toast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+// The pencil is also rendered as a <button> (in-place editing) — same look
+// as the <a> version, minus the native button chrome.
+button.itree-edit {
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+// In-place fact editor: replaces a timeline/attribute row while editing.
+// Reuses the .itree-form input/button styles, compacted for the panel width.
+.itree-inline {
+  width: 100%;
+  gap: 0.45rem;
+  padding: 0.2rem 0;
+
+  .itree-form__row {
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .itree-form__field {
+    min-width: 110px;
+  }
+
+  .itree-form__input {
+    padding: 0.3rem 0.45rem;
+    font-size: 0.82rem;
+  }
+
+  .itree-form__footer {
+    margin-top: 0;
+  }
+
+  .itree-form__btn {
+    padding: 0.25rem 0.8rem;
+    font-size: 0.78rem;
+  }
+}
+
+.itree-tl__item.is-editing,
+.itree-fact.is-editing {
+  display: block;
+  padding-right: 0;
+}
+
 // Print — drop the chrome, show the tree
 @media print {
   .itree-fs {
@@ -2018,6 +2920,7 @@ $sex-colors: (
   .itree-legend,
   .itree-fs__legend-pop,
   .itree-toast,
+  .itree-toasts,
   .itree-minimap,
   .itree-panel,
   .itree-panel__open,

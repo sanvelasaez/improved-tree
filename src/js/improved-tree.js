@@ -5,8 +5,80 @@
 
 import '../scss/improved-tree.scss';
 import TreeRenderer from './TreeRenderer';
+import t from './i18n';
+import EditService from './edit/EditService';
+import ToastCenter from './edit/ToastCenter';
+import FormPopup from './edit/FormPopup';
+import createOperations from './edit/operations';
+import createAdvancedEdit from './edit/advancedEdit';
+import { inlineFactEditor } from './edit/forms';
 
 const NOOP = () => {};
+
+// ────────────────────────────────────────────────────────────────
+//  Edit infrastructure (singletons shared by overlay and standalone)
+// ────────────────────────────────────────────────────────────────
+
+const editService = new EditService();
+const toastCenter = new ToastCenter();
+const formPopup = new FormPopup();
+
+// One toast per operation: created on queue, resolved on settle. The refresh
+// orchestrator (F3) subscribes to the same events independently.
+editService.addEventListener('op:queued', (event) => {
+  const { opId, op } = event.detail;
+  toastCenter.show({ id: opId, text: op.label || t('working'), state: 'loading' });
+});
+
+// "Approve" action for pending toasts — only when the shell grants moderation
+// and the settled response revealed the record's accept endpoint. The shell's
+// dataset is read lazily so the toast survives a shell remount.
+function approveActions(op, result) {
+  const shellEl = document.getElementById('itree-fs');
+  if (!shellEl || !result.acceptXref || !shellEl.dataset.canModerate) {
+    return [];
+  }
+  const template = shellEl.dataset.acceptUrlTemplate || '';
+  if (!template) {
+    return [];
+  }
+  return [{
+    label: t('approve'),
+    onClick: (toastId) => {
+      toastCenter.dismiss(toastId);
+      editService.submit({
+        label: t('approving'),
+        url: template.replace('XREFPLACEHOLDER', result.acceptXref),
+        fields: {},
+        expect: 'nocontent',
+        affected: op.affected || [],
+        isAccept: true,
+      });
+    },
+  }];
+}
+
+editService.addEventListener('op:settled', (event) => {
+  const { opId, op, result } = event.detail;
+  const label = op.label ? `${op.label}: ` : '';
+  if (result.status === 'accepted') {
+    const text = op.isAccept ? t('approved') : `${label}${t('opSaved')}`;
+    toastCenter.update(opId, { state: 'success', text });
+  } else if (result.status === 'pending') {
+    toastCenter.update(opId, {
+      state: 'pending',
+      text: `${label}${t('opPending')}`,
+      actions: approveActions(op, result),
+    });
+  } else if (result.status === 'csrf') {
+    toastCenter.update(opId, { state: 'error', text: t('opCsrf') });
+  } else if (result.status === 'auth-lost') {
+    toastCenter.update(opId, { state: 'error', text: t('opAuthLost') });
+  } else {
+    const message = result.message ? ` — ${result.message}` : '';
+    toastCenter.update(opId, { state: 'error', text: `${label}${t('opError')}${message}` });
+  }
+});
 
 // ────────────────────────────────────────────────────────────────
 //  Legacy inline embed ([data-improved-tree] containers)
@@ -202,24 +274,30 @@ function panelLabels(isEs) {
   };
 }
 
-// Small pencil/plus link shown when the viewer may edit. Native <a target=_blank>
-// so the panel's click delegation ignores it (it navigates on its own).
-function editLink(url, title, isAdd) {
-  if (!url) {
-    return '';
-  }
-  const cls = isAdd ? 'itree-edit itree-edit--add' : 'itree-edit';
-  const glyph = isAdd
-    ? '<path d="M12 5v14M5 12h14"></path>'
-    : '<path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path>';
-  return `<a class="${cls}" href="${escapeHtml(url)}" target="_blank" rel="noopener"`
+// "+" button in a section header that opens the local add-fact popup.
+// group ('EVEN'|'FACT') is read back by the panel's click delegation.
+function addFactButton(group, title) {
+  return `<button type="button" class="itree-edit itree-edit--add" data-itree-add-fact="${group}"`
     + ` title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">`
     + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"'
-    + ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyph}</svg></a>`;
+    + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M12 5v14M5 12h14"></path></svg></button>';
 }
 
-// Collapsible section wrapper. `addUrl` renders an "add" pencil in the header.
-function sectionHtml(title, bodyHtml, addUrl, addTitle) {
+// Pencil that opens the in-place editor for one panel fact row. A <button>,
+// not an <a>: there is no page behind it, and better-webtrees-forms would
+// intercept an edit link. `key` is our own row id (e.g. "tl-0"), never user data.
+function inlineEditButton(key, title) {
+  return `<button type="button" class="itree-edit" data-itree-inline="${key}"`
+    + ` title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">`
+    + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"'
+    + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M12 20h9"></path>'
+    + '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button>';
+}
+
+// Collapsible section wrapper. `addGroup` renders an add-fact "+" in the header.
+function sectionHtml(title, bodyHtml, addGroup, addTitle) {
   if (!bodyHtml) {
     return '';
   }
@@ -230,7 +308,7 @@ function sectionHtml(title, bodyHtml, addUrl, addTitle) {
     + ' stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"'
     + ' aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>'
     + `<span class="itree-sec__title">${escapeHtml(title)}</span></button>${
-      editLink(addUrl, addTitle, true)
+      addGroup ? addFactButton(addGroup, addTitle) : ''
     }</div>`
     + `<div class="itree-sec__body">${bodyHtml}</div></section>`;
 }
@@ -250,6 +328,8 @@ function panelSkeletonHtml() {
     + '</div>';
 }
 
+// Unlinking moved to the advanced edit popup's red "Eliminar" tab, so the
+// panel rows no longer carry destructive × buttons.
 function renderRelative(p) {
   const name = escapeHtml(p.name || '?');
   const life = p.lifespan ? `<span class="itree-rel__life">${escapeHtml(p.lifespan)}</span>` : '';
@@ -289,11 +369,19 @@ function renderPanelDetail(detail, isEs) {
   if (detail.url) {
     actions.push(`<a class="itree-panel__action itree-panel__record" href="${escapeHtml(detail.url)}" target="_blank" rel="noopener">${escapeHtml(labels.record)}</a>`);
   }
+  if (detail.vitals) {
+    actions.push('<button type="button" class="itree-panel__action itree-panel__edit" data-itree-vitals>'
+      + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      + '<path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg>'
+      + `<span>${escapeHtml(labels.edit)}</span></button>`);
+  }
   actions.push('<button type="button" class="itree-panel__action itree-panel__share" data-itree-share>'
     + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     + '<circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle>'
     + '<path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"></path></svg>'
     + `<span>${escapeHtml(labels.share)}</span></button>`);
+  // Deleting/unlinking live inside the Edit popup's red tab now — no
+  // destructive buttons directly on the panel.
   html += `<div class="itree-panel__actions">${actions.join('')}</div>`;
 
   if (detail.canShow === false) {
@@ -306,26 +394,35 @@ function renderPanelDetail(detail, isEs) {
 
   if (detail.timeline && detail.timeline.length) {
     let body = '<ul class="itree-tl">';
-    detail.timeline.forEach((e) => {
+    detail.timeline.forEach((e, i) => {
       const place = e.place ? `<span class="itree-tl__place">${escapeHtml(e.place)}</span>` : '';
-      const pencil = editLink(e.editUrl, labels.edit, false);
-      body += `<li class="itree-tl__item"><span class="itree-tl__date">${escapeHtml(e.date)}</span>`
+      // Rows without editable lines (mid-flight fact ids) simply get no pencil.
+      const pencil = e.updateUrl && e.lines
+        ? inlineEditButton(`tl-${i}`, labels.edit)
+        : '';
+      const pendingCls = e.pending ? ' is-pending' : '';
+      const pendingTitle = e.pending ? ` title="${escapeHtml(t('pendingMark'))}"` : '';
+      body += `<li class="itree-tl__item${pendingCls}"${pendingTitle} data-itree-fact="tl-${i}"><span class="itree-tl__date">${escapeHtml(e.date)}</span>`
         + `<span class="itree-tl__body"><span class="itree-tl__label">${escapeHtml(e.label)}</span>${place}</span>${pencil}</li>`;
     });
     body += '</ul>';
-    html += sectionHtml(labels.timeline, body, detail.addEventUrl, labels.add);
+    html += sectionHtml(labels.timeline, body, detail.newFactUrl ? 'EVEN' : null, labels.add);
   }
 
   if (detail.attributes && detail.attributes.length) {
     let body = '<ul class="itree-panel__facts">';
-    detail.attributes.forEach((a) => {
+    detail.attributes.forEach((a, i) => {
       const value = a.value ? `<span class="itree-fact__value">${escapeHtml(a.value)}</span>` : '';
       const place = a.place ? `<span class="itree-fact__place">${escapeHtml(a.place)}</span>` : '';
-      const pencil = editLink(a.editUrl, labels.edit, false);
-      body += `<li class="itree-fact"><span class="itree-fact__label">${escapeHtml(a.label)}</span>${value}${place}${pencil}</li>`;
+      const pencil = a.updateUrl && a.lines
+        ? inlineEditButton(`at-${i}`, labels.edit)
+        : '';
+      const pendingCls = a.pending ? ' is-pending' : '';
+      const pendingTitle = a.pending ? ` title="${escapeHtml(t('pendingMark'))}"` : '';
+      body += `<li class="itree-fact${pendingCls}"${pendingTitle} data-itree-fact="at-${i}"><span class="itree-fact__label">${escapeHtml(a.label)}</span>${value}${place}${pencil}</li>`;
     });
     body += '</ul>';
-    html += sectionHtml(labels.moreInfo, body, detail.addAttributeUrl, labels.add);
+    html += sectionHtml(labels.moreInfo, body, detail.newFactUrl ? 'FACT' : null, labels.add);
   }
 
   if (media.length > 1) {
@@ -440,6 +537,111 @@ function mountShell(shellEl, options = {}) {
   let detailController = null;
   // Media of the current individual, feeding the lightbox viewer.
   let currentMedia = [];
+  let currentDetail = null;
+
+  // In-tree editing: our own forms POSTing to the core endpoints in the
+  // background (see edit/operations.js). Without an edit context (e.g. guest
+  // sessions) no edit affordances are drawn at all. Created before the
+  // inline fact editor below, which reuses operations.deleteFact.
+  const editContextUrl = shellEl.dataset.editContextUrl || '';
+  // Late-bound hooks break the operations ↔ advanced circular dependency:
+  // operations only reads hooks.onCreateDetail at submit time.
+  const editHooks = {};
+  const operations = editContextUrl
+    ? createOperations({
+      editService, popup: formPopup, editContextUrl, hooks: editHooks,
+    })
+    : null;
+  // Advanced multi-tab editor behind the panel's "Editar" button. Its OWN
+  // FormPopup instance, so the operations popup (add relative, confirmations)
+  // stacks on top of it instead of replacing it.
+  const advanced = operations
+    ? createAdvancedEdit({
+      editService,
+      operations,
+      popup: new FormPopup(),
+      detailUrl,
+      editContextUrl,
+      rootXref,
+    })
+    : null;
+  if (advanced) {
+    // "Save and add more details" on a create form → placeholder advanced
+    // popup that morphs into the new person's editor when the op settles.
+    editHooks.onCreateDetail = (label) => advanced.openPendingCreate(label);
+  }
+
+  // ── In-place fact editing (timeline / attribute rows) ────────────
+  // One row at a time; repainting the panel discards any open editor.
+  let inlineEdit = null; // { li, html }
+  // Fact ids rotate on every accepted edit: while a panel-submitted op is in
+  // flight, or the shown detail predates a change, a row's updateUrl may
+  // carry a fact_id that updateFact() would silently ignore. Both flags gate
+  // startInlineEdit until fresh detail is painted.
+  let panelOpsInFlight = 0;
+  let panelStale = false;
+
+  const cancelInlineEdit = () => {
+    if (!inlineEdit) {
+      return;
+    }
+    inlineEdit.li.classList.remove('is-editing');
+    inlineEdit.li.innerHTML = inlineEdit.html;
+    inlineEdit = null;
+  };
+
+  const startInlineEdit = (key) => {
+    cancelInlineEdit();
+    if (!currentDetail || panelOpsInFlight > 0 || panelStale) {
+      return;
+    }
+    const list = key.indexOf('tl-') === 0 ? currentDetail.timeline : currentDetail.attributes;
+    const row = (list || [])[Number(key.slice(3))];
+    const li = panelBody.querySelector(`[data-itree-fact="${key}"]`);
+    if (!row || !row.updateUrl || !row.lines || !li) {
+      return;
+    }
+    const deleteTitle = currentDetail.name
+      ? `${row.label} — ${currentDetail.name}` : row.label;
+    const editor = inlineFactEditor(row, {
+      onCancel: cancelInlineEdit,
+      onSave: (fields) => {
+        cancelInlineEdit();
+        panelOpsInFlight += 1;
+        editService.submit({
+          label: row.label,
+          url: row.updateUrl,
+          fields,
+          expect: 'redirect',
+          affected: [currentXref],
+        }).then(() => {
+          panelOpsInFlight -= 1;
+        });
+      },
+      // Confirmation goes through the shared operations popup; the panel's
+      // own op:settled subscriber repaints it once the delete lands.
+      onDelete: row.deleteUrl && operations ? () => {
+        cancelInlineEdit();
+        operations.deleteFact({
+          url: row.deleteUrl,
+          label: deleteTitle,
+          affected: [currentXref],
+          // Count the delete against panelOpsInFlight so the row's pencil
+          // stays gated while the 204 is on the wire.
+          track: (op) => {
+            panelOpsInFlight += 1;
+            editService.submit(op).then(() => {
+              panelOpsInFlight -= 1;
+            });
+          },
+        });
+      } : null,
+    });
+    inlineEdit = { li, html: li.innerHTML };
+    li.classList.add('is-editing');
+    li.replaceChildren(editor.el);
+    editor.focus();
+  };
 
   // In-tree history: a trail of visited roots driven by the browser's own
   // history so its Back/Forward, the in-bar arrows and the breadcrumbs all move
@@ -600,9 +802,13 @@ function mountShell(shellEl, options = {}) {
     url.searchParams.set('xref', xref);
     const key = url.toString();
 
+    cancelInlineEdit();
+
     if (DETAIL_CACHE.has(key)) {
       const cached = DETAIL_CACHE.get(key);
       currentMedia = cached.media || [];
+      currentDetail = cached;
+      panelStale = false;
       panelBody.innerHTML = renderPanelDetail(cached, isEs);
       return;
     }
@@ -630,6 +836,8 @@ function mountShell(shellEl, options = {}) {
         cacheDetail(key, detail);
         if (currentXref === xref) {
           currentMedia = detail.media || [];
+          currentDetail = detail;
+          panelStale = false;
           panelBody.innerHTML = renderPanelDetail(detail, isEs);
         }
       })
@@ -695,6 +903,63 @@ function mountShell(shellEl, options = {}) {
   };
 
   renderer.onSelect = (node) => selectIndividual(node.id, node.label);
+
+  // ── Refresh after edits ──────────────────────────────────────────
+  // On every accepted/pending operation: drop both caches, re-fetch the root
+  // neighbourhood, re-impose the viewport, and land the selection on the new
+  // person (expanding to them if needed). Debounced to group chained ops.
+  let editRefreshTimer = null;
+  let editRefreshTarget = null;
+
+  const runEditRefresh = () => {
+    const view = renderer.captureView();
+    const target = editRefreshTarget || currentXref;
+    editRefreshTarget = null;
+    TreeRenderer.clearGraphCache();
+    DETAIL_CACHE.clear();
+    loadGraph().then((graph) => {
+      if (!graph) {
+        return;
+      }
+      renderer.restoreView(view);
+      if (!target) {
+        return;
+      }
+      if (target === currentXref) {
+        renderer.setSelectedXref(target);
+        loadDetail(target);
+      } else {
+        selectIndividual(target, null);
+      }
+    });
+  };
+
+  const onOpSettled = (event) => {
+    const { op, result } = event.detail;
+    if (!shellEl.isConnected || result.stale) {
+      return;
+    }
+    if (result.status !== 'accepted' && result.status !== 'pending') {
+      return;
+    }
+    // The record changed: fact ids may have rotated, so block the panel's
+    // inline editors until fresh detail is painted.
+    panelStale = true;
+    if (op.deletedXref && op.deletedXref === currentXref) {
+      // The selected person is gone: switch to the fallback BEFORE the
+      // refresh runs, so neither graph nor detail fetch the deleted record.
+      currentXref = op.fallbackXref || rootXref;
+      if (rootLabelEl && op.fallbackLabel) {
+        rootLabelEl.textContent = op.fallbackLabel;
+      }
+      editRefreshTarget = null;
+    } else {
+      editRefreshTarget = result.newXref || editRefreshTarget;
+    }
+    window.clearTimeout(editRefreshTimer);
+    editRefreshTimer = window.setTimeout(runEditRefresh, 300);
+  };
+  editService.addEventListener('op:settled', onOpSettled);
 
   // Jump to a trail position (used by popstate replay and, when history is
   // unavailable, by the arrows/breadcrumbs directly). Never pushes a new entry.
@@ -811,20 +1076,29 @@ function mountShell(shellEl, options = {}) {
   };
 
   renderer.onCopyLink = (node) => copyPersonLink(node.id);
+  // Phantom spouse: complete the family through the in-tree form. Without an
+  // operations context (or an unresolved family) the card stays inert.
   renderer.onCreate = (node) => {
-    if (node.createUrl) {
-      window.open(node.createUrl, '_blank', 'noopener');
+    if (!operations || !node.famId) {
+      return;
+    }
+    const fam = mergedGraph && mergedGraph.families
+      ? mergedGraph.families.find((f) => f.id === node.famId)
+      : null;
+    const anchor = fam ? (fam.husb || fam.wife) : null;
+    if (anchor) {
+      operations.completePhantom(anchor, node.famId);
     }
   };
-  renderer.onAddMedia = (node) => {
-    if (node.addMediaUrl) {
-      window.open(node.addMediaUrl, '_blank', 'noopener');
-    }
-  };
+  // Only assigned with an edit context: the renderer draws the camera button
+  // solely when onAddMedia exists.
+  if (operations) {
+    renderer.onAddMedia = (node) => operations.addMedia(node.id, node.label);
+  }
 
   // ── Add-relative menu ────────────────────────────────────────────
-  // The "+" under an editable card opens this small popover: pick a relation and
-  // webtrees' own add-person page opens in a new tab.
+  // The "+" under an editable card opens this small popover: pick a relation
+  // and the matching in-tree form opens.
   let addMenuEl = null;
   const closeAddMenu = () => {
     if (addMenuEl) {
@@ -834,15 +1108,18 @@ function mountShell(shellEl, options = {}) {
   };
   renderer.onAddRelative = (node, clientX, clientY) => {
     closeAddMenu();
-    if (!node.add) {
+    if (!node.add || !operations) {
       return;
     }
+    // Every option opens our in-tree forms; endpoint choice and validation
+    // happen after the person's EditContext arrives.
     const items = [
-      { url: node.add.father, label: isEs ? 'Añadir padre' : 'Add father' },
-      { url: node.add.mother, label: isEs ? 'Añadir madre' : 'Add mother' },
-      { url: node.add.spouse, label: isEs ? 'Añadir cónyuge' : 'Add spouse' },
-      { url: node.add.child, label: isEs ? 'Añadir hijo/a' : 'Add child' },
-    ].filter((it) => it.url);
+      { kind: 'father', label: t('addFather') },
+      { kind: 'mother', label: t('addMother') },
+      { kind: 'spouse', label: t('addSpouse') },
+      { kind: 'child', label: t('addChild') },
+      { kind: 'sibling', label: t('addSibling') },
+    ];
 
     const menu = document.createElement('div');
     menu.className = 'itree-menu';
@@ -858,8 +1135,8 @@ function mountShell(shellEl, options = {}) {
       btn.setAttribute('role', 'menuitem');
       btn.textContent = it.label;
       btn.addEventListener('click', () => {
-        window.open(it.url, '_blank', 'noopener');
         closeAddMenu();
+        operations.addRelative(node.id, it.kind, node.label);
       });
       menu.appendChild(btn);
     });
@@ -1136,6 +1413,36 @@ function mountShell(shellEl, options = {}) {
 
   if (panel) {
     panel.addEventListener('click', (e) => {
+      // Clicks inside an open in-place editor belong to its own handlers.
+      if (e.target.closest('.itree-inline')) {
+        return;
+      }
+      const inlineBtn = e.target.closest('[data-itree-inline]');
+      if (inlineBtn) {
+        e.preventDefault();
+        startInlineEdit(inlineBtn.getAttribute('data-itree-inline'));
+        return;
+      }
+      const vitalsBtn = e.target.closest('[data-itree-vitals]');
+      if (vitalsBtn) {
+        e.preventDefault();
+        if (advanced && currentDetail) {
+          advanced.open(currentXref, currentDetail, currentDetail.name || '');
+        }
+        return;
+      }
+      const addFactBtn = e.target.closest('[data-itree-add-fact]');
+      if (addFactBtn) {
+        e.preventDefault();
+        if (operations) {
+          operations.addFact(
+            currentXref,
+            addFactBtn.getAttribute('data-itree-add-fact'),
+            currentDetail ? currentDetail.name : '',
+          );
+        }
+        return;
+      }
       if (e.target.closest('.itree-edit')) {
         return;
       }
@@ -1309,6 +1616,14 @@ function mountShell(shellEl, options = {}) {
   return () => {
     document.removeEventListener('keydown', onKeydown);
     document.removeEventListener('click', onDocClick);
+    // editService is a page-lifetime singleton: detach this shell's (and its
+    // advanced editor's) op:settled subscribers or every overlay open/close
+    // cycle would leak two listeners retaining the whole dead shell.
+    editService.removeEventListener('op:settled', onOpSettled);
+    window.clearTimeout(editRefreshTimer);
+    if (advanced) {
+      advanced.dispose();
+    }
     if (canHistory) {
       window.removeEventListener('popstate', onNavPop);
     }
@@ -1644,6 +1959,8 @@ function onReady(callback) {
 // Export for global access
 window.ImprovedTree = {
   TreeRenderer,
+  edit: editService,
+  toasts: toastCenter,
 
   /**
    * Initialize tree visualization

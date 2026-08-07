@@ -1153,6 +1153,7 @@ export default class TreeRenderer {
       if (node.isImplex) classes.push('itree-node--implex');
       if (node.limited) classes.push('itree-node--limited');
       if (node.phantom) classes.push('itree-node--phantom');
+      if (node.pending) classes.push('itree-node--pending');
       g.setAttribute('class', classes.join(' '));
       g.setAttribute('data-xref', node.id);
       // Full name/lifespan kept as an aria-label (no <title>, which the browser
@@ -1249,7 +1250,7 @@ export default class TreeRenderer {
       g.appendChild(ring);
 
       // Camera-to-upload affordance, shown on hover over an editable card.
-      if (!node.phantom && node.addMediaUrl && this.onAddMedia) {
+      if (!node.phantom && node.canAddMedia && this.onAddMedia) {
         const cam = document.createElementNS(this.svgNS, 'g');
         cam.setAttribute('class', 'itree-card-photo');
         cam.setAttribute('data-photo-xref', node.id);
@@ -1312,7 +1313,7 @@ export default class TreeRenderer {
 
       // Phantom (unknown spouse): offer to create the missing individual when the
       // viewer may edit, mirroring the panel's pencil.
-      if (node.phantom && node.createUrl && this.onCreate) {
+      if (node.phantom && node.canComplete && this.onCreate) {
         const create = document.createElementNS(this.svgNS, 'g');
         create.setAttribute('class', 'itree-card-create');
         create.setAttribute('data-create-xref', node.id);
@@ -1704,6 +1705,32 @@ export default class TreeRenderer {
   updateTransform() {
     this.svg.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.scale})`;
     this.updateMinimapViewport();
+  }
+
+  /**
+   * Snapshot the current pan/zoom so it can be re-imposed after a re-render
+   * (edit refresh): the user keeps looking at the same spot.
+   */
+  captureView() {
+    return { scale: this.scale, panX: this.panX, panY: this.panY };
+  }
+
+  restoreView(view) {
+    if (!view) {
+      return;
+    }
+    this.scale = view.scale;
+    this.panX = view.panX;
+    this.panY = view.panY;
+    this.updateTransform();
+  }
+
+  /**
+   * Drop every cached graph. Called after an accepted edit: any cached
+   * neighbourhood may now be stale.
+   */
+  static clearGraphCache() {
+    GRAPH_CACHE.clear();
   }
 
   /**

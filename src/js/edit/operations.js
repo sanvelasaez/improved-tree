@@ -1,0 +1,789 @@
+import t from '../i18n';
+import {
+  relativeForm, messageContent, confirmContent, tabbedPanes, linkForm,
+  addFactForm, mediaForm,
+} from './forms';
+import { buildIndi, buildFam } from './payloads';
+import {
+  factFieldSpec, composeNameValue, newFactFields,
+  nameEditFields, sexEditFields, eventEditFields,
+} from './factEdit';
+
+/**
+ * Orchestrates "add relative": fetches the person's EditContext, picks the
+ * right core endpoint per the operation matrix (which parent slot is free,
+ * how many families the person has, …), opens the local form popup, and
+ * queues the POST on the EditService. Tree refresh is driven separately by
+ * the shell's op:settled subscriber.
+ */
+
+const OPPOSITE_SEX = { M: 'F', F: 'M' };
+
+// ── Vitals helpers (NAME/SEX/BIRT/DEAT from the enriched detail) ──
+// Named exports: the advanced editor (advancedEdit.js) reuses them for its
+// "Datos" tab instead of duplicating the fact-to-fields logic.
+
+// Field specs for the facts that exist, plus the form's prefill values.
+export function vitalsSpecs(vitals) {
+  const name = vitals.name ? factFieldSpec(vitals.name.lines) : null;
+  const sex = vitals.sex ? factFieldSpec(vitals.sex.lines) : null;
+  const birt = vitals.birt ? factFieldSpec(vitals.birt.lines) : null;
+  const deat = vitals.deat ? factFieldSpec(vitals.deat.lines) : null;
+  return {
+    name,
+    sex,
+    birt,
+    deat,
+    values: {
+      given: name ? name.given : '',
+      surname: name ? name.surname : '',
+      sex: sex ? sex.value : 'U',
+      birthDate: birt ? birt.dateValue : '',
+      birthPlace: birt ? birt.placValue : '',
+      deathDate: deat ? deat.dateValue : '',
+      deathPlace: deat ? deat.placValue : '',
+    },
+  };
+}
+
+// Each *Op returns { url, fields } for one changed fact, or null. Existing
+// facts go through update-fact/{fact_id}; missing ones through /new.
+export function nameOp(vitals, newFactUrl, spec, values) {
+  const given = values.given.trim();
+  const surname = values.surname.trim();
+  if (spec.name) {
+    const fields = nameEditFields(vitals.name.lines, spec.name, given, surname);
+    return fields ? { url: vitals.name.updateUrl, fields } : null;
+  }
+  if (given === '' && surname === '') {
+    return null;
+  }
+  const subs = [];
+  if (given !== '') {
+    subs.push({ tag: 'GIVN', value: given });
+  }
+  if (surname !== '') {
+    subs.push({ tag: 'SURN', value: surname });
+  }
+  return {
+    url: newFactUrl,
+    fields: newFactFields('NAME', composeNameValue(given, surname, ''), subs),
+  };
+}
+
+export function sexOp(vitals, newFactUrl, spec, values) {
+  if (spec.sex) {
+    const fields = sexEditFields(vitals.sex.lines, spec.sex, values.sex);
+    return fields ? { url: vitals.sex.updateUrl, fields } : null;
+  }
+  if (values.sex === 'U') {
+    return null;
+  }
+  return { url: newFactUrl, fields: newFactFields('SEX', values.sex, []) };
+}
+
+export function eventOp(fact, newFactUrl, tag, spec, date, place) {
+  if (fact) {
+    const fields = eventEditFields(fact.lines, spec, { value: '', date, place });
+    return fields ? { url: fact.updateUrl, fields } : null;
+  }
+  const dateVal = (date || '').trim();
+  const placeVal = (place || '').trim();
+  if (dateVal === '' && placeVal === '') {
+    return null;
+  }
+  const subs = [];
+  if (dateVal !== '') {
+    subs.push({ tag: 'DATE', value: dateVal });
+  }
+  if (placeVal !== '') {
+    subs.push({ tag: 'PLAC', value: placeVal });
+  }
+  return { url: newFactUrl, fields: newFactFields(tag, '', subs) };
+}
+
+// ── Unlink helpers (change-family-members payloads) ──
+
+// The family, within the panel person's EditContext, that links them to the
+// relative — located by the relative's panel role (labels are localised, the
+// role key is not).
+function findFamilyFor(ctx, relXref, role) {
+  const inSlot = (family) => (family.husb && family.husb.xref === relXref)
+    || (family.wife && family.wife.xref === relXref);
+  const inChildren = (family) => (family.children || []).some((c) => c.xref === relXref);
+  if (role === 'parents') {
+    return ctx.famc.find(inSlot) || null;
+  }
+  if (role === 'siblings') {
+    return ctx.famc.find(inChildren) || null;
+  }
+  if (role === 'spouses') {
+    return ctx.fams.find(inSlot) || null;
+  }
+  if (role === 'children') {
+    return ctx.fams.find(inChildren) || null;
+  }
+  return null;
+}
+
+// change-family-members payload = the family's CURRENT members minus the one
+// being removed; the core diffs old vs new and deletes just that link. An
+// empty CHIL list is simply omitted (the handler defaults to []).
+function unlinkFields(family, relXref, role) {
+  const spouseSlot = role === 'parents' || role === 'spouses';
+  const keep = (stub) => (stub && !(spouseSlot && stub.xref === relXref) ? stub.xref : '');
+  const children = (family.children || [])
+    .map((c) => c.xref)
+    .filter((childXref) => spouseSlot || childXref !== relXref);
+  return {
+    xref: family.famId,
+    HUSB: keep(family.husb),
+    WIFE: keep(family.wife),
+    'CHIL[]': children,
+  };
+}
+
+// ── Link-existing helpers (operation-matrix rows 11-14) ──
+
+const slotXref = (stub) => (stub ? stub.xref : '');
+
+/**
+ * Link plan for father/mother: fill the empty HUSB/WIFE slot of an existing
+ * parents' family (fill-slot), or — when there is no parents' family at all —
+ * add THIS person as a child of the chosen one's family (child-of-chosen).
+ * With every slot taken the native edit is the only safe path (unsupported).
+ */
+function parentLinkPlan(ctx, kind) {
+  const slotKey = kind === 'father' ? 'husb' : 'wife';
+  const gap = ctx.famc.find((family) => family[slotKey] === null && family.actions);
+  if (gap) {
+    return { mode: 'fill-slot', family: gap, slotKey };
+  }
+  if (ctx.famc.length === 0) {
+    return { mode: 'child-of-chosen' };
+  }
+  return { mode: 'unsupported', notice: t('linkParentsFull') };
+}
+
+// { url, fields } for one link submit, or null when a needed family is
+// missing (child-of-chosen before any editable family was found).
+function linkSubmit(linkPlan, ctx, values) {
+  if (linkPlan.mode === 'link-spouse') {
+    return {
+      url: ctx.actions.linkSpouse,
+      fields: { spid: values.xref, ...buildFam(values) },
+    };
+  }
+  if (linkPlan.mode === 'link-child') {
+    const chosen = values.famId
+      ? linkPlan.families.find((family) => family.famId === values.famId)
+      : linkPlan.families[0];
+    if (!chosen) {
+      return null;
+    }
+    return {
+      url: ctx.actions.linkChildTemplate.replace('XREFPLACEHOLDER', values.xref),
+      fields: { famid: chosen.famId, PEDI: 'birth' },
+    };
+  }
+  if (linkPlan.mode === 'fill-slot') {
+    const { family, slotKey } = linkPlan;
+    return {
+      url: ctx.actions.changeFamilyMembers,
+      fields: {
+        xref: family.famId,
+        HUSB: slotKey === 'husb' ? values.xref : slotXref(family.husb),
+        WIFE: slotKey === 'wife' ? values.xref : slotXref(family.wife),
+        'CHIL[]': (family.children || []).map((c) => c.xref),
+      },
+    };
+  }
+  // child-of-chosen: the anchor becomes a child of the chosen one's family.
+  if (!values.chosenFamId) {
+    return null;
+  }
+  return {
+    url: ctx.actions.linkChildTemplate.replace('XREFPLACEHOLDER', ctx.xref),
+    fields: { famid: values.chosenFamId, PEDI: 'birth' },
+  };
+}
+
+// hooks.onCreateDetail(label) is bound AFTER construction (by the shell, to
+// the advanced editor) to avoid an operations ↔ advancedEdit circular import.
+export default function createOperations({
+  editService, popup, editContextUrl, hooks = {},
+}) {
+  function showMessage(title, text) {
+    const content = messageContent(text);
+    content.addEventListener('click', (e) => {
+      if (e.target.closest('[data-itree-form-cancel]')) {
+        popup.close();
+      }
+    });
+    popup.open({ title, content });
+  }
+
+  // Danger confirmation popup; runs onConfirm after closing.
+  function openConfirm(title, text, confirmLabel, onConfirm) {
+    const content = confirmContent(text, confirmLabel);
+    content.addEventListener('click', (e) => {
+      if (e.target.closest('[data-itree-form-confirm]')) {
+        popup.close();
+        onConfirm();
+        return;
+      }
+      if (e.target.closest('[data-itree-form-cancel]')) {
+        popup.close();
+      }
+    });
+    popup.open({ title, content });
+  }
+
+  function wireCancel(node) {
+    node.addEventListener('click', (e) => {
+      if (e.target.closest('[data-itree-form-cancel]')) {
+        popup.requestClose();
+      }
+    });
+  }
+
+  function wireCreateSubmit(form, plan) {
+    // Fallback for engines without SubmitEvent.submitter: the detail button
+    // flags itself just before the submit event it triggers.
+    let detailClicked = false;
+    const detailBtn = form.el.querySelector('[data-itree-save-detail]');
+    if (detailBtn) {
+      detailBtn.addEventListener('click', () => {
+        detailClicked = true;
+        window.setTimeout(() => {
+          detailClicked = false;
+        }, 0);
+      });
+    }
+    form.el.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const openDetail = detailClicked
+        || !!(e.submitter && e.submitter.hasAttribute('data-itree-save-detail'));
+      detailClicked = false;
+      const values = form.getValues();
+      if (values.given.trim() === '' && values.surname.trim() === '') {
+        form.showError(t('nameRequired'));
+        return;
+      }
+      if (!form.datesValid()) {
+        form.showError(t('badDate'));
+        return;
+      }
+      const url = plan.resolveUrl(values);
+      if (!url) {
+        form.showError(t('ctxError'));
+        return;
+      }
+      const fields = {
+        ...buildIndi(values),
+        ...(plan.withMarriage ? buildFam(values) : {}),
+      };
+      popup.close();
+      const op = {
+        label: plan.opLabel,
+        url,
+        fields,
+        expect: 'redirect',
+        affected: plan.affected,
+      };
+      if (openDetail) {
+        // advancedEdit's op:settled subscriber opens the new person from
+        // these extra fields once the create settles with a newXref. The
+        // placeholder popup opens BEFORE the submit so its token can be
+        // stamped on the op: the handoff only fires for a matching pair.
+        op.openAdvanced = true;
+        op.personLabel = `${values.given.trim()} ${values.surname.trim()}`.trim();
+        if (hooks.onCreateDetail) {
+          op.createToken = hooks.onCreateDetail(op.personLabel);
+        }
+      }
+      editService.submit(op);
+    });
+  }
+
+  // The "link an existing person" pane next to the creation form. Row 14
+  // (child-of-chosen) needs the CHOSEN person's editable families, fetched
+  // right after the pick.
+  function buildLinkPane(linkPlan, ctx, title) {
+    if (linkPlan.mode === 'unsupported') {
+      const content = messageContent(linkPlan.notice);
+      wireCancel(content);
+      return { el: content, isDirty: () => false };
+    }
+
+    let pickSeq = 0;
+    const form = linkForm({
+      searchUrl: ctx.actions.search,
+      withMarriage: linkPlan.mode === 'link-spouse',
+      families: linkPlan.mode === 'link-child' ? linkPlan.families : null,
+      chosenFamilySelect: linkPlan.mode === 'child-of-chosen',
+      onPick: async (person) => {
+        form.clearError();
+        if (linkPlan.mode !== 'child-of-chosen') {
+          return;
+        }
+        pickSeq += 1;
+        const seq = pickSeq;
+        if (!person) {
+          form.setChosenFamilies([]);
+          return;
+        }
+        let chosenCtx = null;
+        try {
+          chosenCtx = await editService.fetchEditContext(editContextUrl, person.xref);
+        } catch (err) {
+          chosenCtx = null;
+        }
+        if (seq !== pickSeq) {
+          return;
+        }
+        if (!chosenCtx) {
+          form.setChosenFamilies([]);
+          form.showError(t('ctxError'));
+          return;
+        }
+        const editable = (chosenCtx.fams || []).filter((family) => family.actions);
+        form.setChosenFamilies(editable);
+        if (editable.length === 0) {
+          form.showError(t('linkNoFamily'));
+        }
+      },
+    });
+    wireCancel(form.el);
+
+    form.el.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const values = form.getValues();
+      if (!values.xref) {
+        form.showError(t('linkPersonRequired'));
+        return;
+      }
+      if (!form.datesValid()) {
+        form.showError(t('badDate'));
+        return;
+      }
+      const submit = linkSubmit(linkPlan, ctx, values);
+      if (!submit) {
+        form.showError(t('linkNoFamily'));
+        return;
+      }
+      popup.close();
+      editService.submit({
+        label: title,
+        url: submit.url,
+        fields: submit.fields,
+        expect: 'redirect',
+        affected: [ctx.xref, values.xref],
+      });
+    });
+
+    return form;
+  }
+
+  /**
+   * plan = { title, opLabel, affected, formOpts, resolveUrl(values) → url,
+   *          withMarriage } — resolveUrl runs at submit time so the family
+   * selector (multiple FAMS/FAMC) can pick the endpoint. With a linkPlan the
+   * creation form and the link pane share the popup as tabs.
+   */
+  function openCreateForm(plan, linkPlan, ctx) {
+    const form = relativeForm({ ...plan.formOpts, withMarriage: plan.withMarriage });
+    wireCancel(form.el);
+    wireCreateSubmit(form, plan);
+
+    if (!linkPlan) {
+      popup.open({
+        title: plan.title,
+        content: form.el,
+        onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
+      });
+      return;
+    }
+
+    const link = buildLinkPane(linkPlan, ctx, plan.title);
+    popup.open({
+      title: plan.title,
+      content: tabbedPanes([
+        { label: t('tabCreate'), el: form.el },
+        { label: t('tabLink'), el: link.el },
+      ]),
+      onRequestClose: () => (!form.isDirty() && !link.isDirty())
+        || window.confirm(t('discardChanges')),
+    });
+  }
+
+  async function loadContext(title, xref) {
+    popup.open({ title, content: messageContent(t('loading')) });
+    let ctx = null;
+    try {
+      ctx = await editService.fetchEditContext(editContextUrl, xref);
+    } catch (err) {
+      showMessage(title, t('ctxError'));
+      return null;
+    }
+    if (!ctx || ctx.canEdit === false) {
+      showMessage(title, t('notEditable'));
+      return null;
+    }
+    return ctx;
+  }
+
+  function parentPlan(ctx, kind, title) {
+    const sex = kind === 'father' ? 'M' : 'F';
+    const slotKey = kind === 'father' ? 'husb' : 'wife';
+    const gap = ctx.famc.find((family) => family[slotKey] === null
+      && family.actions && family.actions.addSpouse);
+    if (gap) {
+      // Fill the empty HUSB/WIFE slot of the existing parents' family.
+      return {
+        title,
+        opLabel: title,
+        affected: [ctx.xref],
+        withMarriage: true,
+        formOpts: { fixedSex: sex, surname: kind === 'father' ? ctx.names.surname : '' },
+        resolveUrl: () => gap.actions.addSpouse,
+      };
+    }
+    // No parents' family yet, or both slots taken (→ a second family).
+    return {
+      title,
+      opLabel: title,
+      affected: [ctx.xref],
+      withMarriage: false,
+      formOpts: {
+        fixedSex: sex,
+        surname: kind === 'father' ? ctx.names.surname : '',
+        notice: ctx.famc.length > 0 ? t('secondFamilyNotice') : null,
+      },
+      resolveUrl: () => ctx.actions.addParent,
+    };
+  }
+
+  function childPlan(ctx, title) {
+    const editable = ctx.fams.filter((family) => family.actions && family.actions.addChild);
+    const surname = ctx.sex === 'M' ? ctx.names.surname : '';
+    if (editable.length === 0) {
+      // No family yet: the core creates a one-parent family around the anchor.
+      return {
+        title,
+        opLabel: title,
+        affected: [ctx.xref],
+        withMarriage: false,
+        formOpts: { surname },
+        resolveUrl: () => ctx.actions.addChildToIndividual,
+      };
+    }
+    return {
+      title,
+      opLabel: title,
+      affected: [ctx.xref],
+      withMarriage: false,
+      formOpts: { surname, families: editable },
+      resolveUrl: (values) => {
+        const chosen = values.famId
+          ? editable.find((family) => family.famId === values.famId)
+          : editable[0];
+        return chosen ? chosen.actions.addChild : null;
+      },
+    };
+  }
+
+  function siblingPlan(ctx, title) {
+    const editable = ctx.famc.filter((family) => family.actions && family.actions.addChild);
+    if (editable.length === 0) {
+      return null;
+    }
+    return {
+      title,
+      opLabel: title,
+      affected: [ctx.xref],
+      withMarriage: false,
+      formOpts: { surname: ctx.names.surname, families: editable },
+      resolveUrl: (values) => {
+        const chosen = values.famId
+          ? editable.find((family) => family.famId === values.famId)
+          : editable[0];
+        return chosen ? chosen.actions.addChild : null;
+      },
+    };
+  }
+
+  return {
+    /** kind: 'father' | 'mother' | 'spouse' | 'child' | 'sibling' */
+    async addRelative(xref, kind, personLabel) {
+      const key = `add${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
+      const title = personLabel ? `${t(key)} — ${personLabel}` : t(key);
+
+      const ctx = await loadContext(title, xref);
+      if (!ctx) {
+        return;
+      }
+
+      let plan;
+      let linkPlan = null;
+      if (kind === 'father' || kind === 'mother') {
+        plan = parentPlan(ctx, kind, title);
+        linkPlan = parentLinkPlan(ctx, kind);
+      } else if (kind === 'spouse') {
+        plan = {
+          title,
+          opLabel: title,
+          affected: [ctx.xref],
+          withMarriage: true,
+          formOpts: { defaultSex: OPPOSITE_SEX[ctx.sex] || 'U' },
+          resolveUrl: () => ctx.actions.addSpouseToIndividual,
+        };
+        linkPlan = { mode: 'link-spouse' };
+      } else if (kind === 'sibling') {
+        plan = siblingPlan(ctx, title);
+        if (!plan) {
+          showMessage(title, t('needParentFirst'));
+          return;
+        }
+      } else {
+        plan = childPlan(ctx, title);
+        const editable = ctx.fams.filter((family) => family.actions);
+        linkPlan = editable.length > 0
+          ? { mode: 'link-child', families: editable }
+          : { mode: 'unsupported', notice: t('linkChildNeedsFamily') };
+      }
+
+      openCreateForm(plan, linkPlan, ctx);
+    },
+
+    /** Fill a phantom spouse: anchorXref is the family's existing parent. */
+    async completePhantom(anchorXref, famId) {
+      const title = t('completeSpouse');
+      const ctx = await loadContext(title, anchorXref);
+      if (!ctx) {
+        return;
+      }
+      const family = ctx.fams.find((f) => f.famId === famId);
+      const url = family && family.actions ? family.actions.addSpouse : null;
+      if (!url) {
+        showMessage(title, t('slotTaken'));
+        return;
+      }
+      const missing = family.husb === null ? 'M' : 'F';
+      openCreateForm({
+        title,
+        opLabel: title,
+        affected: [anchorXref],
+        withMarriage: true,
+        formOpts: { fixedSex: missing },
+        resolveUrl: () => url,
+      });
+    },
+
+    /**
+     * Add a brand-new fact through the panel section "+" buttons.
+     * group: 'EVEN' (timeline) | 'FACT' (attributes). Posts to the person's
+     * update-fact/new endpoint with the tag chosen in the local form.
+     */
+    async addFact(xref, group, personLabel) {
+      const base = group === 'FACT' ? t('addFactTitle') : t('addEventTitle');
+      const title = personLabel ? `${base} — ${personLabel}` : base;
+      const ctx = await loadContext(title, xref);
+      if (!ctx) {
+        return;
+      }
+      const form = addFactForm(group);
+      wireCancel(form.el);
+      form.el.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!form.datesValid()) {
+          form.showError(t('badDate'));
+          return;
+        }
+        const values = form.getValues();
+        // A completely empty fact would be pruned by the core anyway.
+        if (values.type === '' && values.value === ''
+            && values.date === '' && values.place === '') {
+          form.showError(t('factEmpty'));
+          return;
+        }
+        const subs = [];
+        if ((values.tag === 'EVEN' || values.tag === 'FACT') && values.type !== '') {
+          subs.push({ tag: 'TYPE', value: values.type });
+        }
+        if (values.date !== '') {
+          subs.push({ tag: 'DATE', value: values.date });
+        }
+        if (values.place !== '') {
+          subs.push({ tag: 'PLAC', value: values.place });
+        }
+        popup.close();
+        editService.submit({
+          label: title,
+          url: ctx.actions.newFactUrl,
+          fields: newFactFields(values.tag, values.value, subs),
+          expect: 'redirect',
+          affected: [xref],
+        });
+      });
+      popup.open({
+        title,
+        content: form.el,
+        onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
+      });
+    },
+
+    /**
+     * Upload one image (camera button on the card): create the media object
+     * through the core's JSON endpoint, then link it with a new OBJE fact.
+     * The media record itself is auto-accepted server-side; only the OBJE
+     * link goes through moderation.
+     */
+    async addMedia(xref, personLabel) {
+      const title = personLabel ? `${t('addImage')} — ${personLabel}` : t('addImage');
+      const ctx = await loadContext(title, xref);
+      if (!ctx) {
+        return;
+      }
+      if (!ctx.actions.createMedia) {
+        showMessage(title, t('mediaUnavailable'));
+        return;
+      }
+      const form = mediaForm();
+      wireCancel(form.el);
+      form.el.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const values = form.getValues();
+        if (!values.file) {
+          form.showError(t('imageRequired'));
+          return;
+        }
+        popup.close();
+        // create-media-object contract (core modal fields): a multipart body
+        // with file_location=upload, the binary under `file`, auto=1 (let the
+        // server pick a unique filename) and the remaining fields present but
+        // empty. It answers JSON whose `value` is the '@X…@' pointer.
+        const body = new FormData();
+        body.append('file_location', 'upload');
+        body.append('file', values.file);
+        body.append('auto', '1');
+        body.append('folder', '');
+        body.append('new_file', '');
+        body.append('title', values.title);
+        body.append('type', '');
+        body.append('media-note', '');
+        body.append('restriction', '');
+        editService.submit({
+          label: personLabel ? `${t('addImage')} · ${personLabel}` : t('addImage'),
+          url: ctx.actions.createMedia,
+          fields: body,
+          expect: 'json',
+          affected: [],
+        }).then((result) => {
+          if (result.status !== 'accepted') {
+            return; // The op's own error toast already told the user.
+          }
+          const pointer = result.json && result.json.value ? result.json.value : '';
+          if (pointer === '') {
+            // Defensive: classifyJson already turns value==='' into an error
+            // toast; this only fires on an unexpected JSON shape (no value).
+            showMessage(title, t('opError'));
+            return;
+          }
+          editService.submit({
+            label: title,
+            url: ctx.actions.newFactUrl,
+            fields: newFactFields('OBJE', pointer, []),
+            expect: 'redirect',
+            affected: [xref],
+          });
+        });
+      });
+      popup.open({
+        title,
+        content: form.el,
+        onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
+      });
+    },
+
+    /**
+     * Delete the person outright (DeleteRecord, 204 — the core unlinks them
+     * from every family first). fallback = { xref, label } tells the shell
+     * where to land when the deleted person was the selected one.
+     */
+    async deletePerson(xref, personLabel, fallback) {
+      const title = personLabel ? `${t('deletePerson')} — ${personLabel}` : t('deletePerson');
+      const ctx = await loadContext(title, xref);
+      if (!ctx) {
+        return;
+      }
+      openConfirm(title, t('confirmDelete'), t('deletePerson'), () => {
+        editService.submit({
+          label: title,
+          url: ctx.actions.delete,
+          fields: {},
+          expect: 'nocontent',
+          affected: [xref],
+          deletedXref: xref,
+          fallbackXref: fallback ? fallback.xref : null,
+          fallbackLabel: fallback ? fallback.label : '',
+        });
+      });
+    },
+
+    /**
+     * Delete one existing fact (DeleteFact endpoint, empty 204 response)
+     * after a stacked confirmation. label doubles as the confirm title and
+     * the toast label ('{fact} — {person}'). Callers with in-flight
+     * accounting (advanced editor, panel inline editor) pass `track`, a
+     * submit-like function, so the delete counts against their gates and a
+     * concurrent re-edit cannot post a fact_id that is being deleted.
+     */
+    deleteFact({
+      url, label, affected, track,
+    }) {
+      openConfirm(label, t('confirmDeleteFact'), t('delete'), () => {
+        const submit = track || ((op) => editService.submit(op));
+        submit({
+          label,
+          url,
+          fields: {},
+          expect: 'nocontent',
+          affected,
+        });
+      });
+    },
+
+    /**
+     * Remove the family link between the panel's person (xref) and one of
+     * their displayed relatives (relXref, shown under `role`). Re-posts the
+     * family's members minus that one to change-family-members.
+     */
+    async unlink(xref, relXref, relLabel, role) {
+      const title = relLabel ? `${t('unlink')} — ${relLabel}` : t('unlink');
+      const ctx = await loadContext(title, xref);
+      if (!ctx) {
+        return;
+      }
+      const family = findFamilyFor(ctx, relXref, role);
+      if (!family) {
+        showMessage(title, t('ctxError'));
+        return;
+      }
+      if (!family.actions) {
+        showMessage(title, t('notEditable'));
+        return;
+      }
+      const fields = unlinkFields(family, relXref, role);
+      openConfirm(title, t('confirmUnlink'), t('unlink'), () => {
+        editService.submit({
+          label: title,
+          url: ctx.actions.changeFamilyMembers,
+          fields,
+          expect: 'redirect',
+          affected: [xref, relXref],
+        });
+      });
+    },
+  };
+}
