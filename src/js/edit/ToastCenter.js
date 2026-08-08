@@ -51,17 +51,29 @@ export default class ToastCenter {
   constructor() {
     this.host = null;
     this.toasts = new Map();
+    // Native fullscreen puts the shell in the browser's top layer, where
+    // nothing mounted on <body> can paint above it: re-anchor a live host
+    // whenever fullscreen flips so toasts stay visible either way.
+    document.addEventListener('fullscreenchange', () => {
+      if (this.host && this.host.isConnected) {
+        (document.fullscreenElement || document.body).appendChild(this.host);
+      }
+    });
   }
 
   ensureHost() {
+    const root = document.fullscreenElement || document.body;
     if (this.host && this.host.isConnected) {
+      if (this.host.parentNode !== root) {
+        root.appendChild(this.host);
+      }
       return this.host;
     }
     this.host = document.createElement('div');
     this.host.className = 'itree-toasts';
     this.host.setAttribute('role', 'status');
     this.host.setAttribute('aria-live', 'polite');
-    document.body.appendChild(this.host);
+    root.appendChild(this.host);
     return this.host;
   }
 

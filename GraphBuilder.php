@@ -269,12 +269,16 @@ class GraphBuilder
                 // layout junctions) so the editing UI knows every union's famId
                 // and which HUSB/WIFE slot is genuinely empty in the records.
                 $this->families[] = [
-                    'id'       => $family->xref(),
-                    'parents'  => $parents,
-                    'children' => $children,
-                    'husb'     => $family->husband()?->xref(),
-                    'wife'     => $family->wife()?->xref(),
-                    'pending'  => $this->pending[$family->xref()] ?? null,
+                    'id'          => $family->xref(),
+                    'parents'     => $parents,
+                    'children'    => $children,
+                    // children[] only lists MATERIALISED nodes; hasChildren is
+                    // the record truth, so the edit UI never offers to delete
+                    // a union whose children just fell outside the clipping.
+                    'hasChildren' => $family->children()->isNotEmpty(),
+                    'husb'        => $family->husband()?->xref(),
+                    'wife'        => $family->wife()?->xref(),
+                    'pending'     => $this->pending[$family->xref()] ?? null,
                 ];
             }
         }
@@ -506,11 +510,15 @@ class GraphBuilder
 
     private function addEdge(string $from, string $to, string $kind, ?string $famId = null): void
     {
-        $edge_id = $from . '-' . $to . '-' . $kind;
+        // A couple can hold several FAM records (divorce + remarriage): the
+        // famId is part of a SPOUSE edge's identity, so each union gets its
+        // own clickable bar instead of the first family swallowing the rest.
+        $suffix  = $kind === 'SPOUSE' && $famId !== null ? '-' . $famId : '';
+        $edge_id = $from . '-' . $to . '-' . $kind . $suffix;
 
         // For undirected relationships, avoid adding both directions as separate edges.
         if ($kind === 'SPOUSE' || $kind === 'SIBLING') {
-            $reverse_id = $to . '-' . $from . '-' . $kind;
+            $reverse_id = $to . '-' . $from . '-' . $kind . $suffix;
             if (isset($this->edges[$reverse_id])) {
                 return;
             }

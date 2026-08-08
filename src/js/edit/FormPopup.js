@@ -23,6 +23,20 @@ const BASE_Z = 1058;
 // class fields, and the stack is shared state anyway).
 const openStack = [];
 
+// Native fullscreen puts the shell in the browser's top layer: a backdrop
+// mounted on <body> can never paint above it, so popups mount on the
+// fullscreen element when there is one, and re-anchor when fullscreen flips
+// (appendChild moves the node, keeping listeners and form state intact).
+const mountRoot = () => document.fullscreenElement || document.body;
+document.addEventListener('fullscreenchange', () => {
+  const root = mountRoot();
+  openStack.forEach((p) => {
+    if (p.backdrop && p.backdrop.parentNode !== root) {
+      root.appendChild(p.backdrop);
+    }
+  });
+});
+
 export default class FormPopup {
   constructor() {
     this.backdrop = null;
@@ -99,7 +113,7 @@ export default class FormPopup {
     this.dialog.appendChild(body);
 
     this.backdrop.appendChild(this.dialog);
-    document.body.appendChild(this.backdrop);
+    mountRoot().appendChild(this.backdrop);
 
     this.keyHandler = (e) => {
       // Only the topmost popup reacts: every open instance has a capture

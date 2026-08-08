@@ -143,6 +143,42 @@ function unlinkFields(family, relXref, role) {
   };
 }
 
+// ── Relation-line helpers (edit/remove a link picked on an edge) ──
+
+// The family entry (fams or famc) with a given famId inside an EditContext.
+function findFamilyById(ctx, famId) {
+  return (ctx.fams || []).find((family) => family.famId === famId)
+    || (ctx.famc || []).find((family) => family.famId === famId)
+    || null;
+}
+
+// Which slot of the family a member occupies: 'husb' | 'wife' | 'child'.
+function memberSlot(family, xref) {
+  if (family.husb && family.husb.xref === xref) {
+    return 'husb';
+  }
+  if (family.wife && family.wife.xref === xref) {
+    return 'wife';
+  }
+  if ((family.children || []).some((c) => c.xref === xref)) {
+    return 'child';
+  }
+  return null;
+}
+
+// change-family-members payload with one member swapped for another person.
+function replaceFields(family, oldXref, newXref, slot) {
+  const keep = (stub) => (stub ? stub.xref : '');
+  return {
+    xref: family.famId,
+    HUSB: slot === 'husb' ? newXref : keep(family.husb),
+    WIFE: slot === 'wife' ? newXref : keep(family.wife),
+    'CHIL[]': (family.children || []).map(
+      (c) => (slot === 'child' && c.xref === oldXref ? newXref : c.xref),
+    ),
+  };
+}
+
 // ── Link-existing helpers (operation-matrix rows 11-14) ──
 
 const slotXref = (stub) => (stub ? stub.xref : '');
@@ -431,6 +467,40 @@ export default function createOperations({
       return null;
     }
     return ctx;
+  }
+
+  /**
+   * loadContext for family (edge) operations: tries each candidate anchor in
+   * turn until one yields an editable context that lists famId. One locked
+   * endpoint must not veto an action that only needs the FAMILY's permission
+   * (change-family-members checks the family, not the clicked person).
+   * Returns { ctx, family } or null after showing the right message.
+   */
+  async function loadFamilyContext(title, anchors, famId) {
+    popup.open({ title, content: messageContent(t('loading')) });
+    let fetched = false;
+    for (let i = 0; i < anchors.length; i += 1) {
+      let ctx = null;
+      try {
+        // Sequential on purpose: the first editable anchor wins and the
+        // fallbacks are only needed when the previous one was locked.
+        // eslint-disable-next-line no-await-in-loop
+        ctx = await editService.fetchEditContext(editContextUrl, anchors[i]);
+      } catch (err) {
+        ctx = null;
+      }
+      if (ctx) {
+        fetched = true;
+        if (ctx.canEdit !== false) {
+          const family = findFamilyById(ctx, famId);
+          if (family) {
+            return { ctx, family };
+          }
+        }
+      }
+    }
+    showMessage(title, fetched ? t('notEditable') : t('ctxError'));
+    return null;
   }
 
   function parentPlan(ctx, kind, title) {
@@ -782,6 +852,129 @@ export default function createOperations({
           fields,
           expect: 'redirect',
           affected: [xref, relXref],
+        });
+      });
+    },
+
+    /**
+     * Swap one member of a family (HUSB/WIFE slot or one CHIL entry) for an
+     * existing person picked in a search form. anchors = candidate members
+     * whose EditContext may list the family — the child end for a filiation
+     * line, either partner for a union.
+     */
+    async replaceMember(anchors, famId, oldXref, oldLabel) {
+      const title = oldLabel ? `${t('replacePerson')} ${oldLabel}` : t('editRelation');
+      const found = await loadFamilyContext(title, anchors, famId);
+      if (!found) {
+        return;
+      }
+      const { ctx, family } = found;
+      if (!family.actions) {
+        showMessage(title, t('notEditable'));
+        return;
+      }
+      const slot = memberSlot(family, oldXref);
+      if (!slot) {
+        showMessage(title, t('ctxError'));
+        return;
+      }
+      const form = linkForm({ searchUrl: ctx.actions.search });
+      wireCancel(form.el);
+      form.el.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const values = form.getValues();
+        if (!values.xref) {
+          form.showError(t('linkPersonRequired'));
+          return;
+        }
+        if (values.xref === oldXref) {
+          form.showError(t('replaceSamePerson'));
+          return;
+        }
+        if (memberSlot(family, values.xref)) {
+          form.showError(t('replaceAlreadyMember'));
+          return;
+        }
+        popup.close();
+        editService.submit({
+          label: title,
+          url: ctx.actions.changeFamilyMembers,
+          fields: replaceFields(family, oldXref, values.xref, slot),
+          expect: 'redirect',
+          affected: [ctx.xref, oldXref, values.xref],
+        });
+      });
+      popup.open({
+        title,
+        content: form.el,
+        onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
+      });
+    },
+
+    /**
+     * Sever one family link picked on a relation line: re-posts the family's
+     * members minus that person. Same payload as the panel's unlink, but the
+     * family is located by its xref rather than by a panel role.
+     */
+    async removeMember(anchors, famId, relXref, relLabel) {
+      const title = relLabel ? `${t('removePerson')} ${relLabel}` : t('deleteRelation');
+      const found = await loadFamilyContext(title, anchors, famId);
+      if (!found) {
+        return;
+      }
+      const { ctx, family } = found;
+      if (!family.actions) {
+        showMessage(title, t('notEditable'));
+        return;
+      }
+      const slot = memberSlot(family, relXref);
+      if (!slot) {
+        showMessage(title, t('ctxError'));
+        return;
+      }
+      const fields = unlinkFields(family, relXref, slot === 'child' ? 'children' : 'spouses');
+      openConfirm(title, t('confirmUnlink'), t('unlink'), () => {
+        editService.submit({
+          label: title,
+          url: ctx.actions.changeFamilyMembers,
+          fields,
+          expect: 'redirect',
+          affected: [ctx.xref, relXref],
+        });
+      });
+    },
+
+    /**
+     * Delete a childless union outright (DeleteRecord on the FAM record; the
+     * core cleans the partners' FAMS pointers). Only offered when the family
+     * has no children, so no filiation link can be silently lost.
+     */
+    async deleteUnion(anchors, famId) {
+      const title = t('deleteRelation');
+      const found = await loadFamilyContext(title, anchors, famId);
+      if (!found) {
+        return;
+      }
+      const { ctx, family } = found;
+      if ((family.children || []).length > 0) {
+        // The rendered graph said childless but the fresh context disagrees
+        // (the tree can lag behind an edit): refuse rather than orphan kids.
+        showMessage(title, t('unionHasChildren'));
+        return;
+      }
+      if (!family.actions || !family.actions.delete) {
+        // The server withholds the delete route both on missing permission
+        // and on children hidden by privacy — either way, not deletable.
+        showMessage(title, t('notEditable'));
+        return;
+      }
+      openConfirm(title, t('confirmDeleteUnion'), t('deleteRelation'), () => {
+        editService.submit({
+          label: title,
+          url: family.actions.delete,
+          fields: {},
+          expect: 'nocontent',
+          affected: [ctx.xref],
         });
       });
     },

@@ -676,7 +676,10 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     right: 16px;
     bottom: 16px;
     display: flex;
-    flex-direction: column;
+    // Horizontal row: the edit-toast stack grows upward from just above this
+    // corner, so the controls stay low and never get covered.
+    flex-direction: row;
+    align-items: center;
     gap: 0.45rem;
     z-index: 2;
 
@@ -1808,6 +1811,17 @@ $sex-colors: (
       background: $brass;
       outline: none;
     }
+
+    // Destructive options (remove/delete a relation) read as warnings.
+    &--danger {
+      color: #e8a0a0;
+
+      &:hover,
+      &:focus-visible {
+        color: #fff;
+        background: rgba(178, 58, 58, 0.85);
+      }
+    }
   }
 }
 
@@ -1899,11 +1913,31 @@ $sex-colors: (
     stroke-dasharray: 5 4;
   }
 
+}
+
+// Edge group = visible path + invisible wide hit twin. Hovering anywhere on
+// the wide hit area highlights the visible line, without fattening it.
+.itree-edgeg:hover .itree-edge {
   // Hover: barely thicker and a warm golden tone, to trace a relationship.
-  &:hover {
-    stroke: $brass-strong;
-    stroke-width: 3;
-  }
+  stroke: $brass-strong;
+  stroke-width: 3;
+}
+
+// Invisible click target riding on top of each visible edge: a transparent
+// stroke is still interactive with pointer-events: stroke, so the clickable
+// band is ~14px wide while the drawn line keeps its 1.4-2px weight. Only
+// armed when the shell has edit rights (.itree-can-edit) — read-only
+// visitors would get a pointer cursor promising an action that never comes.
+.itree-edge__hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: none;
+}
+
+.itree-can-edit .itree-edge__hit {
+  pointer-events: stroke;
+  cursor: pointer;
 }
 
 // Marriage rings glyph, centred above each couple bar.
@@ -1996,7 +2030,8 @@ $sex-colors: (
     touch-action: none;
 
     .itree-node,
-    .itree-toggle {
+    .itree-toggle,
+    .itree-edge__hit {
       pointer-events: none;
     }
   }
@@ -2016,11 +2051,12 @@ $sex-colors: (
   }
 }
 
-// Transient toast (e.g. "link copied") — centred over the stage foot.
+// Transient toast (e.g. "link copied") — centred over the stage foot, above
+// the horizontal zoom/center button row (40px tall at bottom:16).
 .itree-toast {
   position: absolute;
   left: 50%;
-  bottom: 28px;
+  bottom: 72px;
   z-index: 40;
   padding: 0.5rem 1rem;
   font-size: 0.82rem;
@@ -2742,11 +2778,13 @@ $sex-colors: (
 }
 
 // Edit-operation toast stack — fixed bottom-right on <body>, above the
-// fullscreen overlay (z 1055) and its loading veil (z 1056).
+// fullscreen overlay (z 1055) and its loading veil (z 1056). Anchored just
+// above the zoom/center button row (40px tall at bottom:16), so the stack
+// grows upward from the controls instead of covering them.
 .itree-toasts {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: 72px;
   z-index: 1060;
   display: flex;
   flex-direction: column;

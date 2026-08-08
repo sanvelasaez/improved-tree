@@ -71,7 +71,7 @@ final class ImprovedTreeModule extends AbstractModule implements
 
     public const CUSTOM_TITLE = 'Improved Tree';
     public const CUSTOM_AUTHOR = 'sanvelas';
-    public const CUSTOM_VERSION = '1.5.1';
+    public const CUSTOM_VERSION = '1.5.2';
 
     // Allowed values / ranges for admin preferences.
     private const ALLOWED_MODES = ['vertical'];
@@ -215,6 +215,7 @@ final class ImprovedTreeModule extends AbstractModule implements
                 'Copy link'                       => 'Copiar enlace',
                 'Zoom in'                         => 'Acercar',
                 'Zoom out'                        => 'Alejar',
+                'Center on the selected person'   => 'Centrar en la persona seleccionada',
                 'Fullscreen'                      => 'Pantalla completa',
                 'Add image'                       => 'Añadir imagen',
                 'Download as PNG'                 => 'Descargar como PNG',
@@ -746,6 +747,14 @@ final class ImprovedTreeModule extends AbstractModule implements
                     'addSpouse' => $husband === null || $wife === null
                         ? route(AddSpouseToFamilyAction::class, ['tree' => $tree_name, 'xref' => $fxref])
                         : null,
+                    // Deletes the FAM record itself (the core cleans FAMS/FAMC
+                    // pointers); the client only offers it on childless unions.
+                    // Gated on the RAW gedcom, not children(): a child hidden
+                    // by privacy must still block the delete, or DeleteRecord
+                    // would silently strip that child's FAMC.
+                    'delete'    => preg_match('/\n1 CHIL @/', $family->gedcom()) === 1
+                        ? null
+                        : route(DeleteRecord::class, ['tree' => $tree_name, 'xref' => $fxref]),
                 ]
                 : null,
         ];

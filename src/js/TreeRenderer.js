@@ -42,6 +42,7 @@ export default class TreeRenderer {
     this.onCreate = options.onCreate || null;
     this.onAddMedia = options.onAddMedia || null;
     this.onAddRelative = options.onAddRelative || null;
+    this.onEdgeSelect = options.onEdgeSelect || null;
     this.selectedXref = null;
     // Monotonic token so a slow graph fetch can't overwrite a newer one.
     this.loadSeq = 0;
@@ -193,13 +194,15 @@ export default class TreeRenderer {
       nodesByGen[node.generation].push(node);
     });
 
-    const families = (graph.families || []).filter(
-      (f) => f.parents.length && f.children.length,
-    );
+    // Families with children drive the drawn junctions; the full couple list
+    // (childless unions included) still matters for the layout, so spouses
+    // without offspring stay glued together instead of drifting apart.
+    const allFamilies = (graph.families || []).filter((f) => f.parents.length);
+    const families = allFamilies.filter((f) => f.children.length);
 
     // Calculate positions: layered (Sugiyama-style) layout over the general
     // genealogical DAG — orders each layer to minimise crossings, then solves X.
-    const nodePositions = this.calculatePositions(nodesByGen, families);
+    const nodePositions = this.calculatePositions(nodesByGen, families, allFamilies);
     this.lastPositions = nodePositions;
 
     // Family junctions replace the individual child→parent elbows: note the
@@ -480,11 +483,11 @@ export default class TreeRenderer {
       // Couple bar — attaches to the SIDES of the partner cards, bridging over any
       // card that sits between the partners. Drawn before the trunk so the couple
       // bar owns the un-staggered side anchors.
+      let barG = null;
       if (twoParents) {
-        const bar = document.createElementNS(this.svgNS, 'path');
-        bar.setAttribute('class', 'itree-edge itree-edge--spouse');
-        bar.setAttribute('d', this.spouseBarPath(left, right, rects));
-        g.appendChild(bar);
+        barG = this.appendEdge(g, this.spouseBarPath(left, right, rects), 'itree-edge--spouse', {
+          kind: 'SPOUSE', fam: family.id, from: left.id, to: right.id,
+        });
       }
 
       // Where the filiation trunk starts. An *extra* union drops from the extra
@@ -525,11 +528,17 @@ export default class TreeRenderer {
           Math.max(1, (at.y - busY) / 2),
           Math.max(1, (busY - originY) / 2),
         );
-        const path = document.createElementNS(this.svgNS, 'path');
-        path.setAttribute('class', 'itree-edge itree-edge--lineage');
-        path.setAttribute('d', this.elbowPath(ux, originY, at.x, at.y, busY, r));
-        g.appendChild(path);
+        this.appendEdge(g, this.elbowPath(ux, originY, at.x, at.y, busY, r), 'itree-edge--lineage', {
+          kind: 'CHILD', fam: family.id, child: c.id,
+        });
       });
+
+      // The trunk springs from the middle of the couple bar, so the elbows'
+      // wide hit twins would otherwise sit on top of the bar's right at its
+      // natural click target. Re-appending the bar keeps its hit on top.
+      if (barG) {
+        g.appendChild(barG);
+      }
 
       this.svg.appendChild(g);
     });
@@ -621,7 +630,7 @@ export default class TreeRenderer {
    * Internally X is tracked as a card CENTRE (cx); the returned `x` is the
    * top-left corner (cx - nodeSize/2), matching what drawNodes/drawFamilies read.
    */
-  calculatePositions(nodesByGen, families = []) {
+  calculatePositions(nodesByGen, families = [], allFamilies = null) {
     const { colStep, genSpacing, nodeSize } = this.config;
 
     const visibleIds = new Set();
@@ -645,8 +654,10 @@ export default class TreeRenderer {
     // multiple parent-families (adoption) and cyclic/cross-generation unions (a
     // person paired with their own ancestor) — every case degrades to "keep
     // related nodes close, minimise crossings".
-    const graph = this.buildLayoutGraph(nodesByGen, families, ctx);
+    const couples = allFamilies || families;
+    const graph = this.buildLayoutGraph(nodesByGen, couples, ctx);
     this.orderLayers(graph);
+    this.groupFamilyBlocks(graph, couples);
     this.assignX(graph, ctx);
 
     // Publish union-hub centres so drawFamilies can draw each junction from the
@@ -742,12 +753,15 @@ export default class TreeRenderer {
       }
     });
 
-    // One union hub per family, on a half-row just below its lowest parent.
+    // One union hub per family, on a half-row just below its lowest parent. A
+    // childless couple gets one too: with no shared child to converge on, the
+    // hub is the only tie that keeps the pair together through the ordering
+    // and X-assignment passes (SPOUSE edges never enter the layout graph).
     const rawEdges = [];
     families.forEach((f) => {
       const parents = f.parents.filter((p) => visibleIds.has(p) && byId.has(p));
       const kids = f.children.filter((c) => visibleIds.has(c) && byId.has(c));
-      if (parents.length === 0 || kids.length === 0) {
+      if (parents.length === 0 || (kids.length === 0 && parents.length < 2)) {
         return;
       }
       const hubRank = Math.max(...parents.map((p) => byId.get(p).rank)) + 0.5;
@@ -860,6 +874,157 @@ export default class TreeRenderer {
         layers[li].forEach((id, i) => { byId.get(id).order = i; });
       }
     }
+  }
+
+  /**
+   * Regroup every layer into contiguous FAMILY BLOCKS after the crossing pass:
+   * spouses of the same union become one rigid run (multi-marriage chains keep
+   * the shared partner in the middle, flanked by their consorts) and blocks
+   * whose "child" member descends from the same family cluster side by side —
+   * so siblings and in-law spouses never interleave. Runs between orderLayers
+   * and assignX; every later pass preserves in-layer order, so this is final.
+   */
+  groupFamilyBlocks(graph, families) {
+    const { layers, byId } = graph;
+
+    // child xref → famId of its (first) parent family present in the layout.
+    const parentFamOf = new Map();
+    families.forEach((f) => {
+      if (!f.parents.some((p) => byId.has(p))) {
+        return;
+      }
+      f.children.forEach((c) => {
+        if (!parentFamOf.has(c)) {
+          parentFamOf.set(c, f.id);
+        }
+      });
+    });
+
+    layers.forEach((layer, li) => {
+      if (layer.length < 2) {
+        return;
+      }
+      const orderOf = new Map(layer.map((id, i) => [id, i]));
+      const inLayer = new Set(layer);
+
+      // Spouse links restricted to co-parents sitting on this same layer (a
+      // cross-row union — partner promoted to another rank — stays unlinked).
+      const links = new Map();
+      families.forEach((f) => {
+        const here = f.parents.filter((p) => inLayer.has(p));
+        for (let i = 0; i < here.length; i += 1) {
+          for (let j = i + 1; j < here.length; j += 1) {
+            if (!links.has(here[i])) {
+              links.set(here[i], new Set());
+            }
+            if (!links.has(here[j])) {
+              links.set(here[j], new Set());
+            }
+            links.get(here[i]).add(here[j]);
+            links.get(here[j]).add(here[i]);
+          }
+        }
+      });
+
+      // Connected components over the spouse links become blocks; everything
+      // else (dummies, hubs, singles) rides along as a one-member block.
+      const seen = new Set();
+      const blocks = [];
+      layer.forEach((id) => {
+        if (seen.has(id)) {
+          return;
+        }
+        seen.add(id);
+        if (!links.has(id)) {
+          blocks.push([id]);
+          return;
+        }
+        const comp = [id];
+        const stack = [id];
+        while (stack.length) {
+          const cur = stack.pop();
+          links.get(cur).forEach((nb) => {
+            if (!seen.has(nb)) {
+              seen.add(nb);
+              comp.push(nb);
+              stack.push(nb);
+            }
+          });
+        }
+        blocks.push(this.chainBlock(comp, links, orderOf));
+      });
+
+      // Sort keys: blocks descending from the same family share the mean of
+      // their barycenters (keeps siblings together), ties fall back to each
+      // block's own barycenter (stays close to the crossing-minimised order).
+      const baryOf = blocks.map(
+        (blk) => blk.reduce((s, id) => s + orderOf.get(id), 0) / blk.length,
+      );
+      const famOf = blocks.map((blk) => {
+        const child = blk.find(
+          (id) => parentFamOf.has(id) && byId.get(id).kind === 'ind',
+        );
+        return child ? parentFamOf.get(child) : null;
+      });
+      const groupSum = new Map();
+      const groupN = new Map();
+      blocks.forEach((blk, bi) => {
+        const f = famOf[bi];
+        if (f == null) {
+          return;
+        }
+        groupSum.set(f, (groupSum.get(f) || 0) + baryOf[bi]);
+        groupN.set(f, (groupN.get(f) || 0) + 1);
+      });
+      const keyOf = (bi) => (
+        famOf[bi] != null ? groupSum.get(famOf[bi]) / groupN.get(famOf[bi]) : baryOf[bi]
+      );
+
+      const idx = blocks.map((blk, bi) => bi);
+      idx.sort((p, q) => (keyOf(p) - keyOf(q)) || (baryOf[p] - baryOf[q]) || (p - q));
+      layers[li] = idx.reduce((acc, bi) => acc.concat(blocks[bi]), []);
+      layers[li].forEach((id, i) => {
+        byId.get(id).order = i;
+      });
+    });
+  }
+
+  /**
+   * Lay one spouse component out as a chain: walk partner-to-partner from an
+   * end (someone with a single partner on the row), so a person married more
+   * than once ends up in the middle with their consorts on either side — the
+   * flanked convention the junction drawing already assumes.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  chainBlock(comp, links, orderOf) {
+    if (comp.length <= 2) {
+      return [...comp].sort((a, b) => orderOf.get(a) - orderOf.get(b));
+    }
+    const compSet = new Set(comp);
+    const degOf = (id) => [...links.get(id)].filter((s) => compSet.has(s)).length;
+    const ends = comp.filter((id) => degOf(id) <= 1);
+    const start = (ends.length ? ends : comp)
+      .slice()
+      .sort((a, b) => orderOf.get(a) - orderOf.get(b))[0];
+
+    const out = [];
+    const used = new Set();
+    let cur = start;
+    while (cur != null) {
+      out.push(cur);
+      used.add(cur);
+      const next = [...links.get(cur)]
+        .filter((s) => compSet.has(s) && !used.has(s))
+        .sort((a, b) => orderOf.get(a) - orderOf.get(b));
+      cur = next.length ? next[0] : null;
+    }
+    // Star-shaped unions (3+ partners on one row) can leave stragglers.
+    comp.forEach((id) => {
+      if (!used.has(id)) {
+        out.push(id);
+      }
+    });
+    return out;
   }
 
   /**
@@ -1030,38 +1195,63 @@ export default class TreeRenderer {
 
       const a = { id: edge.from, cx: fromPos.x + half, cy: fromPos.y + half };
       const b = { id: edge.to, cx: toPos.x + half, cy: toPos.y + half };
-      const path = document.createElementNS(this.svgNS, 'path');
+      const data = {
+        kind: edge.kind, fam: edge.famId, from: edge.from, to: edge.to,
+      };
 
       if (edge.kind === 'SPOUSE' || edge.kind === 'SIBLING') {
         // Same convention as a family couple bar: leave and enter by the card
         // SIDES, bridging over any card that sits in between.
         const left = a.cx <= b.cx ? a : b;
         const right = a.cx <= b.cx ? b : a;
-        path.setAttribute('d', this.spouseBarPath(left, right, rects));
-        path.setAttribute(
-          'class',
-          edge.kind === 'SPOUSE' ? 'itree-edge itree-edge--spouse' : 'itree-edge itree-edge--sibling',
-        );
-        if (edge.kind === 'SPOUSE') {
-          this.svg.appendChild(path);
-          return;
-        }
-      } else {
-        // Parent/child: orthogonal connector with softly rounded corners, from the
-        // upper card's BOTTOM to the lower card's TOP, both anchors staggered by the
-        // side the line runs off to.
-        const upper = a.cy <= b.cy ? a : b;
-        const lower = a.cy <= b.cy ? b : a;
-        const from = this.anchorAt(upper.id, 'B', lower.cx - upper.cx, upper.cx, upper.cy + cardH / 2);
-        const to = this.anchorAt(lower.id, 'T', upper.cx - lower.cx, lower.cx, lower.cy - cardH / 2);
-        const midY = (from.y + to.y) / 2;
-        const r = Math.min(12, Math.abs(to.x - from.x) / 2, (to.y - from.y) / 2);
-        path.setAttribute('d', this.elbowPath(from.x, from.y, to.x, to.y, midY, r));
-        path.setAttribute('class', 'itree-edge itree-edge--lineage');
+        const cls = edge.kind === 'SPOUSE' ? 'itree-edge--spouse' : 'itree-edge--sibling';
+        this.appendEdge(this.svg, this.spouseBarPath(left, right, rects), cls, data);
+        return;
       }
 
-      this.svg.appendChild(path);
+      // Parent/child: orthogonal connector with softly rounded corners, from the
+      // upper card's BOTTOM to the lower card's TOP, both anchors staggered by the
+      // side the line runs off to.
+      const upper = a.cy <= b.cy ? a : b;
+      const lower = a.cy <= b.cy ? b : a;
+      const from = this.anchorAt(upper.id, 'B', lower.cx - upper.cx, upper.cx, upper.cy + cardH / 2);
+      const to = this.anchorAt(lower.id, 'T', upper.cx - lower.cx, lower.cx, lower.cy - cardH / 2);
+      const midY = (from.y + to.y) / 2;
+      const r = Math.min(12, Math.abs(to.x - from.x) / 2, (to.y - from.y) / 2);
+      this.appendEdge(
+        this.svg,
+        this.elbowPath(from.x, from.y, to.x, to.y, midY, r),
+        'itree-edge--lineage',
+        data,
+      );
     });
+  }
+
+  /**
+   * Append an edge as a <g> wrapping the visible path plus an invisible wide
+   * "hit" twin, so the line is easy to click without looking any thicker. The
+   * relation's identity (kind/family/endpoints) travels on the group as
+   * data-edge-* attributes for the delegated tap handler — per-path listeners
+   * would not survive the innerHTML wipe done on every render.
+   */
+  appendEdge(parent, d, visClass, data) {
+    const g = document.createElementNS(this.svgNS, 'g');
+    g.setAttribute('class', 'itree-edgeg');
+    Object.keys(data || {}).forEach((k) => {
+      if (data[k] != null && data[k] !== '') {
+        g.setAttribute(`data-edge-${k}`, data[k]);
+      }
+    });
+    const path = document.createElementNS(this.svgNS, 'path');
+    path.setAttribute('class', `itree-edge ${visClass}`);
+    path.setAttribute('d', d);
+    g.appendChild(path);
+    const hit = document.createElementNS(this.svgNS, 'path');
+    hit.setAttribute('class', 'itree-edge__hit');
+    hit.setAttribute('d', d);
+    g.appendChild(hit);
+    parent.appendChild(g);
+    return g;
   }
 
   /**
@@ -1684,6 +1874,21 @@ export default class TreeRenderer {
     if (addBtn && this.onAddRelative) {
       const cn = this.nodeById ? this.nodeById[addBtn.getAttribute('data-add-xref')] : null;
       if (cn) this.onAddRelative(cn, clientX, clientY);
+      return;
+    }
+
+    // A relation line (its wide invisible hit twin, really). Cards are drawn
+    // after the edges, so elementFromPoint never hands us an edge while the
+    // pointer is over a card — no priority conflict to resolve.
+    const eg = near('.itree-edgeg');
+    if (eg && this.onEdgeSelect) {
+      this.onEdgeSelect({
+        kind: eg.getAttribute('data-edge-kind'),
+        famId: eg.getAttribute('data-edge-fam'),
+        from: eg.getAttribute('data-edge-from'),
+        to: eg.getAttribute('data-edge-to'),
+        childId: eg.getAttribute('data-edge-child'),
+      }, clientX, clientY);
       return;
     }
 

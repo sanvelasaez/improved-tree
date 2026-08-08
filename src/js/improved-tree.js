@@ -495,6 +495,7 @@ function mountShell(shellEl, options = {}) {
   const fullscreenBtn = shellEl.querySelector('[data-itree-fullscreen]');
   const zoomInBtn = shellEl.querySelector('[data-itree-zoom-in]');
   const zoomOutBtn = shellEl.querySelector('[data-itree-zoom-out]');
+  const centerBtn = shellEl.querySelector('[data-itree-center]');
   const toggleBtn = shellEl.querySelector('[data-itree-toggle]');
   const closeBtn = shellEl.querySelector('[data-itree-close]');
 
@@ -552,6 +553,11 @@ function mountShell(shellEl, options = {}) {
       editService, popup: formPopup, editContextUrl, hooks: editHooks,
     })
     : null;
+  // State class gating the edge hit-areas (wide clickable band + pointer
+  // cursor): read-only visitors keep the thin passive lines.
+  if (operations) {
+    shellEl.classList.add('itree-can-edit');
+  }
   // Advanced multi-tab editor behind the panel's "Editar" button. Its OWN
   // FormPopup instance, so the operations popup (add relative, confirmations)
   // stacks on top of it instead of replacing it.
@@ -716,7 +722,13 @@ function mountShell(shellEl, options = {}) {
 
     const edgeIds = new Set(mergedGraph.edges.map((e) => e.id));
     incoming.edges.forEach((e) => {
-      if (edgeIds.has(e.id)) {
+      // SPOUSE/SIBLING are undirected: graph A emits 'A-B-SPOUSE' and graph B
+      // emits 'B-A-SPOUSE' for the same union — dedupe the reversed id too,
+      // or additive selection draws two stacked couple bars.
+      const rev = e.kind === 'SPOUSE' || e.kind === 'SIBLING'
+        ? e.id.replace(`${e.from}-${e.to}`, `${e.to}-${e.from}`)
+        : null;
+      if (edgeIds.has(e.id) || (rev && edgeIds.has(rev))) {
         return;
       }
       edgeIds.add(e.id);
@@ -1096,47 +1108,37 @@ function mountShell(shellEl, options = {}) {
     renderer.onAddMedia = (node) => operations.addMedia(node.id, node.label);
   }
 
-  // ── Add-relative menu ────────────────────────────────────────────
-  // The "+" under an editable card opens this small popover: pick a relation
-  // and the matching in-tree form opens.
-  let addMenuEl = null;
-  const closeAddMenu = () => {
-    if (addMenuEl) {
-      addMenuEl.remove();
-      addMenuEl = null;
+  // ── Contextual popovers (add-relative "+", relation lines) ──────
+  // A small menu anchored at the click point inside the shell; every option
+  // hands off to an operations flow. items = [{ label, danger?, run }].
+  let treeMenuEl = null;
+  const closeTreeMenu = () => {
+    if (treeMenuEl) {
+      treeMenuEl.remove();
+      treeMenuEl = null;
     }
   };
-  renderer.onAddRelative = (node, clientX, clientY) => {
-    closeAddMenu();
-    if (!node.add || !operations) {
+  const openTreeMenu = (heading, items, clientX, clientY) => {
+    closeTreeMenu();
+    if (!items.length) {
       return;
     }
-    // Every option opens our in-tree forms; endpoint choice and validation
-    // happen after the person's EditContext arrives.
-    const items = [
-      { kind: 'father', label: t('addFather') },
-      { kind: 'mother', label: t('addMother') },
-      { kind: 'spouse', label: t('addSpouse') },
-      { kind: 'child', label: t('addChild') },
-      { kind: 'sibling', label: t('addSibling') },
-    ];
-
     const menu = document.createElement('div');
     menu.className = 'itree-menu';
     menu.setAttribute('role', 'menu');
-    const heading = document.createElement('div');
-    heading.className = 'itree-menu__head';
-    heading.textContent = node.label;
-    menu.appendChild(heading);
+    const head = document.createElement('div');
+    head.className = 'itree-menu__head';
+    head.textContent = heading;
+    menu.appendChild(head);
     items.forEach((it) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'itree-menu__item';
+      btn.className = it.danger ? 'itree-menu__item itree-menu__item--danger' : 'itree-menu__item';
       btn.setAttribute('role', 'menuitem');
       btn.textContent = it.label;
       btn.addEventListener('click', () => {
-        closeAddMenu();
-        operations.addRelative(node.id, it.kind, node.label);
+        closeTreeMenu();
+        it.run();
       });
       menu.appendChild(btn);
     });
@@ -1144,7 +1146,7 @@ function mountShell(shellEl, options = {}) {
     // Position within the shell, flipping if it would spill off the edges.
     menu.style.visibility = 'hidden';
     shellEl.appendChild(menu);
-    addMenuEl = menu;
+    treeMenuEl = menu;
     const rect = shellEl.getBoundingClientRect();
     let left = clientX - rect.left + 8;
     let top = clientY - rect.top + 8;
@@ -1163,8 +1165,8 @@ function mountShell(shellEl, options = {}) {
     // Dismiss on outside click or Escape.
     window.setTimeout(() => {
       const onDoc = (e) => {
-        if (addMenuEl && !addMenuEl.contains(e.target)) {
-          closeAddMenu();
+        if (treeMenuEl && !treeMenuEl.contains(e.target)) {
+          closeTreeMenu();
           document.removeEventListener('pointerdown', onDoc, true);
         }
       };
@@ -1172,7 +1174,7 @@ function mountShell(shellEl, options = {}) {
     }, 0);
     menu.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        closeAddMenu();
+        closeTreeMenu();
       }
     });
     const first = menu.querySelector('.itree-menu__item');
@@ -1180,6 +1182,110 @@ function mountShell(shellEl, options = {}) {
       first.focus();
     }
   };
+
+  // ── Add-relative menu ────────────────────────────────────────────
+  // The "+" under an editable card opens this small popover: pick a relation
+  // and the matching in-tree form opens.
+  renderer.onAddRelative = (node, clientX, clientY) => {
+    if (!node.add || !operations) {
+      closeTreeMenu();
+      return;
+    }
+    // Every option opens our in-tree forms; endpoint choice and validation
+    // happen after the person's EditContext arrives.
+    const kinds = [
+      { kind: 'father', label: t('addFather') },
+      { kind: 'mother', label: t('addMother') },
+      { kind: 'spouse', label: t('addSpouse') },
+      { kind: 'child', label: t('addChild') },
+      { kind: 'sibling', label: t('addSibling') },
+    ];
+    openTreeMenu(node.label, kinds.map((it) => ({
+      label: it.label,
+      run: () => operations.addRelative(node.id, it.kind, node.label),
+    })), clientX, clientY);
+  };
+
+  // ── Relation-line menu ───────────────────────────────────────────
+  // Clicking a relation line (couple bar, filiation elbow, sibling link)
+  // offers to swap either endpoint for another person or to sever the link.
+  if (operations) {
+    renderer.onEdgeSelect = (edge, clientX, clientY) => {
+      const famId = edge.famId || '';
+      if (!famId) {
+        return;
+      }
+      const labelOf = (xref) => {
+        const n = renderer.nodeById ? renderer.nodeById[xref] : null;
+        return (n && n.label) || t('unknown');
+      };
+      const isPhantom = (xref) => !xref || xref.indexOf('__phantom-') === 0;
+
+      // Which individuals sit at the ends of this relation? A family elbow
+      // carries its child directly; the other edges carry from/to.
+      const ends = edge.childId ? [edge.childId] : [edge.from, edge.to].filter(Boolean);
+      const real = ends.filter((x) => !isPhantom(x));
+      if (!real.length) {
+        return;
+      }
+
+      // Anchor = the endpoint whose EditContext lists this family: the child
+      // end sees it under famc, a partner or sibling end under fams/famc.
+      let childEnd = null;
+      if (edge.kind === 'CHILD') {
+        childEnd = edge.childId || edge.from;
+      } else if (edge.kind === 'PARENT') {
+        childEnd = edge.to;
+      }
+      // Candidate anchors for the EditContext, best first: the child end sees
+      // the family under famc; any other real endpoint under fams. Fallbacks
+      // matter — one locked endpoint must not veto a family-level action.
+      const anchors = childEnd && !isPhantom(childEnd)
+        ? [childEnd, ...real.filter((x) => x !== childEnd)]
+        : real;
+
+      const graphFams = (renderer.currentGraph && renderer.currentGraph.families) || [];
+      const family = graphFams.find((f) => f.id === famId) || null;
+      // hasChildren is the record truth from the backend; the children array
+      // only lists drawn nodes (clipping can hide real children).
+      const childless = family !== null
+        && !family.hasChildren
+        && (family.children || []).length === 0;
+
+      const items = [];
+      ends.forEach((x) => {
+        if (isPhantom(x)) {
+          items.push({
+            label: t('completeSpouse'),
+            run: () => operations.completePhantom(real[0], famId),
+          });
+          return;
+        }
+        items.push({
+          label: `${t('replacePerson')} ${labelOf(x)}…`,
+          run: () => operations.replaceMember(anchors, famId, x, labelOf(x)),
+        });
+      });
+      if (edge.kind === 'SPOUSE' && childless && real.length === ends.length) {
+        // A childless union can be deleted whole; with children you pick
+        // which member leaves, so no filiation is silently dropped.
+        items.push({
+          label: t('deleteRelation'),
+          danger: true,
+          run: () => operations.deleteUnion(anchors, famId),
+        });
+      } else {
+        real.forEach((x) => {
+          items.push({
+            label: `${t('removePerson')} ${labelOf(x)}`,
+            danger: true,
+            run: () => operations.removeMember(anchors, famId, x, labelOf(x)),
+          });
+        });
+      }
+      openTreeMenu(ends.map(labelOf).join(' · '), items, clientX, clientY);
+    };
+  }
 
   // ── Name search ──────────────────────────────────────────────────
   // Debounced lookup against the Search endpoint (matches given names and
@@ -1485,7 +1591,9 @@ function mountShell(shellEl, options = {}) {
   showPhotos.addEventListener('change', loadGraph);
 
   if (fullscreenBtn) {
-    const fsIcon = fullscreenBtn.querySelector('[data-itree-fullscreen-icon]');
+    // The data attribute sits on the <svg>; 'd' only means something on the
+    // <path> inside it — selecting the svg made the icon swap a silent no-op.
+    const fsIcon = fullscreenBtn.querySelector('[data-itree-fullscreen-icon] path');
     const enterPath = 'M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3';
     const exitPath = 'M8 3v3a2 2 0 0 1-2 2H3M16 3v3a2 2 0 0 0 2 2h3M8 21v-3a2 2 0 0 0-2-2H3M16 21v-3a2 2 0 0 1 2-2h3';
     fullscreenBtn.addEventListener('click', () => {
@@ -1503,6 +1611,15 @@ function mountShell(shellEl, options = {}) {
   }
   zoomInBtn.addEventListener('click', () => renderer.zoomIn());
   zoomOutBtn.addEventListener('click', () => renderer.zoomOut());
+  if (centerBtn) {
+    centerBtn.addEventListener('click', () => {
+      if (renderer.lastPositions && renderer.lastPositions[currentXref]) {
+        renderer.centerOnNode(currentXref);
+      } else {
+        renderer.centerOnRoot();
+      }
+    });
+  }
 
   const rootName = () => (rootLabelEl ? rootLabelEl.textContent : '') || 'arbol';
   if (exportSvgBtn) {
