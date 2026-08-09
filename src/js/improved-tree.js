@@ -12,8 +12,34 @@ import FormPopup from './edit/FormPopup';
 import createOperations from './edit/operations';
 import createAdvancedEdit from './edit/advancedEdit';
 import { inlineFactEditor } from './edit/forms';
+import mountPersonSearch from './edit/PersonSearch';
 
 const NOOP = () => {};
+
+// Inline icons for the relation-popover rows (pencil / accept / cancel),
+// built through the DOM API — same pattern as ToastCenter's state icons.
+const menuIcon = (paths, strokeWidth) => {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', String(strokeWidth || 2));
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  paths.forEach((d) => {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  });
+  return svg;
+};
+const PENCIL_PATHS = ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z'];
+const CHECK_PATHS = ['M5 13l4 4L19 7'];
+const CROSS_PATHS = ['M6 6l12 12M18 6L6 18'];
 
 // ────────────────────────────────────────────────────────────────
 //  Edit infrastructure (singletons shared by overlay and standalone)
@@ -1124,13 +1150,24 @@ function mountShell(shellEl, options = {}) {
       return;
     }
     const menu = document.createElement('div');
-    menu.className = 'itree-menu';
+    const hasRows = items.some((it) => it.el);
+    menu.className = hasRows ? 'itree-menu itree-menu--edit' : 'itree-menu';
     menu.setAttribute('role', 'menu');
-    const head = document.createElement('div');
-    head.className = 'itree-menu__head';
-    head.textContent = heading;
-    menu.appendChild(head);
+    // No heading for the relation popover: its rows already name everyone,
+    // each titled by their role.
+    if (heading) {
+      const head = document.createElement('div');
+      head.className = 'itree-menu__head';
+      head.textContent = heading;
+      menu.appendChild(head);
+    }
     items.forEach((it) => {
+      // Prebuilt rows (inline relation editor) mount as-is; plain items
+      // become the usual menu buttons.
+      if (it.el) {
+        menu.appendChild(it.el);
+        return;
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = it.danger ? 'itree-menu__item itree-menu__item--danger' : 'itree-menu__item';
@@ -1177,7 +1214,7 @@ function mountShell(shellEl, options = {}) {
         closeTreeMenu();
       }
     });
-    const first = menu.querySelector('.itree-menu__item');
+    const first = menu.querySelector('.itree-menurow__pencil, .itree-menu__item');
     if (first) {
       first.focus();
     }
@@ -1208,8 +1245,123 @@ function mountShell(shellEl, options = {}) {
 
   // ── Relation-line menu ───────────────────────────────────────────
   // Clicking a relation line (couple bar, filiation elbow, sibling link)
-  // offers to swap either endpoint for another person or to sever the link.
+  // lists the individuals of the relation right in the popover: each row has
+  // a pencil that unfolds an IN-PLACE picker (search + accept/cancel) — no
+  // modal involved. Severing options stay as plain menu items below.
   if (operations) {
+    // resolver() memoizes the EditContext fetch (prefetched on menu open so
+    // the picker is usually ready by the time a pencil is clicked).
+    const buildMemberRow = (member, resolver, closeOthers) => {
+      const row = document.createElement('div');
+      row.className = 'itree-menurow';
+
+      const main = document.createElement('div');
+      main.className = 'itree-menurow__main';
+      const text = document.createElement('div');
+      text.className = 'itree-menurow__text';
+      if (member.role) {
+        const role = document.createElement('span');
+        role.className = 'itree-menurow__role';
+        role.textContent = member.role;
+        text.appendChild(role);
+      }
+      const name = document.createElement('span');
+      name.className = 'itree-menurow__name';
+      name.textContent = member.label;
+      name.title = member.label;
+      text.appendChild(name);
+      main.appendChild(text);
+      const pencil = document.createElement('button');
+      pencil.type = 'button';
+      pencil.className = 'itree-menurow__pencil';
+      pencil.title = t('edit');
+      pencil.setAttribute('aria-label', `${t('edit')} — ${member.label}`);
+      pencil.appendChild(menuIcon(PENCIL_PATHS));
+      main.appendChild(pencil);
+      row.appendChild(main);
+
+      const editor = document.createElement('div');
+      editor.className = 'itree-menurow__editor';
+      editor.hidden = true;
+      row.appendChild(editor);
+
+      const collapse = () => {
+        editor.hidden = true;
+        editor.textContent = '';
+      };
+
+      pencil.addEventListener('click', async () => {
+        if (!editor.hidden) {
+          collapse();
+          return;
+        }
+        closeOthers(collapse);
+        editor.hidden = false;
+        editor.textContent = t('loading');
+        const resolved = await resolver();
+        if (editor.hidden) {
+          return; // collapsed (or menu dismissed) while the context loaded
+        }
+        if (!resolved || resolved.error) {
+          editor.textContent = t(resolved && resolved.error ? resolved.error : 'ctxError');
+          return;
+        }
+        editor.textContent = '';
+
+        const mount = document.createElement('div');
+        mount.className = 'itree-menurow__search';
+        editor.appendChild(mount);
+        const actions = document.createElement('div');
+        actions.className = 'itree-menurow__actions';
+        const okBtn = document.createElement('button');
+        okBtn.type = 'button';
+        okBtn.className = 'itree-menurow__ok';
+        okBtn.title = t('save');
+        okBtn.setAttribute('aria-label', t('save'));
+        okBtn.appendChild(menuIcon(CHECK_PATHS, 2.4));
+        okBtn.disabled = true;
+        const noBtn = document.createElement('button');
+        noBtn.type = 'button';
+        noBtn.className = 'itree-menurow__no';
+        noBtn.title = t('cancel');
+        noBtn.setAttribute('aria-label', t('cancel'));
+        noBtn.appendChild(menuIcon(CROSS_PATHS, 2.4));
+        actions.appendChild(okBtn);
+        actions.appendChild(noBtn);
+        editor.appendChild(actions);
+        const errEl = document.createElement('div');
+        errEl.className = 'itree-menurow__error';
+        errEl.hidden = true;
+        editor.appendChild(errEl);
+
+        let picked = null;
+        const search = mountPersonSearch(mount, {
+          searchUrl: resolved.ctx.actions.search,
+          onPick: (person) => {
+            picked = person;
+            okBtn.disabled = !person;
+            errEl.hidden = true;
+          },
+        });
+        search.focus();
+        noBtn.addEventListener('click', collapse);
+        okBtn.addEventListener('click', () => {
+          if (!picked) {
+            return;
+          }
+          const fail = operations.swapMember(resolved, member.xref, picked.xref, member.label);
+          if (fail) {
+            errEl.textContent = t(fail);
+            errEl.hidden = false;
+            return;
+          }
+          closeTreeMenu();
+        });
+      });
+
+      return { el: row, collapse };
+    };
+
     renderer.onEdgeSelect = (edge, clientX, clientY) => {
       const famId = edge.famId || '';
       if (!famId) {
@@ -1252,20 +1404,103 @@ function mountShell(shellEl, options = {}) {
         && !family.hasChildren
         && (family.children || []).length === 0;
 
-      const items = [];
-      ends.forEach((x) => {
-        if (isPhantom(x)) {
-          items.push({
-            label: t('completeSpouse'),
-            run: () => operations.completePhantom(real[0], famId),
-          });
-          return;
+      // Role labels come from the family's HUSB/WIFE slots when known, with
+      // the node's sex as fallback.
+      const sexOf = (xref) => {
+        const n = renderer.nodeById ? renderer.nodeById[xref] : null;
+        return (n && n.sex) || 'U';
+      };
+      const bySex = (xref, male, female, neutral) => {
+        if (sexOf(xref) === 'M') {
+          return t(male);
         }
-        items.push({
-          label: `${t('replacePerson')} ${labelOf(x)}…`,
-          run: () => operations.replaceMember(anchors, famId, x, labelOf(x)),
+        if (sexOf(xref) === 'F') {
+          return t(female);
+        }
+        return t(neutral);
+      };
+      const coupleRole = (xref) => {
+        const s = sexOf(xref);
+        if (s === 'U' && family && family.husb === xref) {
+          return t('roleHusband');
+        }
+        if (s === 'U' && family && family.wife === xref) {
+          return t('roleWife');
+        }
+        return bySex(xref, 'roleHusband', 'roleWife', 'roleSpouse');
+      };
+      const parentRole = (xref) => {
+        const s = sexOf(xref);
+        if (s === 'U' && family && family.husb === xref) {
+          return t('roleFather');
+        }
+        if (s === 'U' && family && family.wife === xref) {
+          return t('roleMother');
+        }
+        return bySex(xref, 'roleFather', 'roleMother', 'roleParent');
+      };
+
+      // Every individual on the line gets an inline row titled by their role
+      // in the relation — a filiation elbow includes the parents too, not
+      // just the child the segment points at.
+      let members;
+      if (edge.kind === 'SPOUSE') {
+        members = real.map((x) => ({ xref: x, label: labelOf(x), role: coupleRole(x) }));
+      } else if (edge.kind === 'SIBLING') {
+        members = real.map((x) => ({
+          xref: x, label: labelOf(x), role: bySex(x, 'roleBrother', 'roleSister', 'roleSibling'),
+        }));
+      } else {
+        members = [];
+        if (childEnd && !isPhantom(childEnd)) {
+          members.push({
+            xref: childEnd,
+            label: labelOf(childEnd),
+            role: bySex(childEnd, 'roleSon', 'roleDaughter', 'roleChild'),
+          });
+        }
+        const parentXrefs = edge.childId && family
+          ? (family.parents || [])
+          : ends.filter((x) => x !== childEnd);
+        parentXrefs.filter((x) => !isPhantom(x)).forEach((x) => {
+          if (!members.some((m) => m.xref === x)) {
+            members.push({ xref: x, label: labelOf(x), role: parentRole(x) });
+          }
         });
+      }
+
+      // One shared EditContext fetch for every row, prefetched right away so
+      // the picker is usually ready by the first pencil click.
+      let resolvedPromise = null;
+      const resolver = () => {
+        if (!resolvedPromise) {
+          resolvedPromise = operations
+            .resolveFamily(anchors, famId)
+            .catch(() => ({ error: 'ctxError' }));
+        }
+        return resolvedPromise;
+      };
+      resolver();
+
+      // Only one row unfolds at a time.
+      const collapses = [];
+      const closeOthers = (mine) => collapses.forEach((c) => {
+        if (c !== mine) {
+          c();
+        }
       });
+
+      const items = members.map((m) => {
+        const rowApi = buildMemberRow(m, resolver, closeOthers);
+        collapses.push(rowApi.collapse);
+        return { el: rowApi.el };
+      });
+      if (ends.some(isPhantom)) {
+        items.push({
+          label: t('completeSpouse'),
+          run: () => operations.completePhantom(real[0], famId),
+        });
+      }
       if (edge.kind === 'SPOUSE' && childless && real.length === ends.length) {
         // A childless union can be deleted whole; with children you pick
         // which member leaves, so no filiation is silently dropped.
@@ -1283,7 +1518,7 @@ function mountShell(shellEl, options = {}) {
           });
         });
       }
-      openTreeMenu(ends.map(labelOf).join(' · '), items, clientX, clientY);
+      openTreeMenu(null, items, clientX, clientY);
     };
   }
 

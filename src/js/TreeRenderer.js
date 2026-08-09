@@ -310,8 +310,15 @@ export default class TreeRenderer {
    * orthogonal side→side path when the partners are on different rows (a person
    * paired with their own ancestor). Bridges get one lane each per row so two of
    * them never share a Y, and both ends are staggered by `anchorAt`.
+   *
+   * Returns { d, crossRow, blocked, junction }: `junction` is where the
+   * filiation trunk should hang from so descent visibly leaves the couple
+   * line — the middle of a straight bar, or the corner where a cross-row bar
+   * reaches the lower partner's row. A cross-row bar rides `laneXs` (the
+   * dummy columns the layout reserved for the parent→hub riser) when given,
+   * so it descends through guaranteed-empty space instead of the midpoint.
    */
-  spouseBarPath(left, right, rects) {
+  spouseBarPathInfo(left, right, rects, laneXs) {
     const { cardW, cardH } = this.config;
     const hw = cardW / 2;
     const hh = cardH / 2;
@@ -325,26 +332,64 @@ export default class TreeRenderer {
       (rc) => rc.t < left.cy && rc.b > left.cy && rc.r > x1 + 1 && rc.l < x2 - 1,
     );
 
-    // Which way each end leaves its card: a cross-row bar goes towards the other
-    // row, a bridge lifts upwards, a plain neighbour link stays level.
-    let dirL = 0;
-    let dirR = 0;
+    // Cross-row: the bar rides the reserved riser lane (midpoint as fallback)
+    // and each end leaves its card by the side FACING that column — or by its
+    // bottom/top edge when the column runs right under/over the card (a
+    // couple re-oriented toward this union can end up almost aligned).
     if (crossRow) {
-      dirL = Math.sign(right.cy - left.cy);
-      dirR = Math.sign(left.cy - right.cy);
-    } else if (blocked) {
-      dirL = -1;
-      dirR = -1;
+      const midX = laneXs && laneXs.length ? laneXs[laneXs.length - 1] : (x1 + x2) / 2;
+      const aEnd = (p, dirV) => {
+        if (midX > p.cx + hw + 4) {
+          return { a: this.anchorAt(p.id, 'R', dirV, p.cx + hw, p.cy), side: true };
+        }
+        if (midX < p.cx - hw - 4) {
+          return { a: this.anchorAt(p.id, 'L', dirV, p.cx - hw, p.cy), side: true };
+        }
+        const edgeY = dirV > 0 ? p.cy + hh : p.cy - hh;
+        return { a: this.anchorAt(p.id, dirV > 0 ? 'B' : 'T', 0, midX, edgeY), side: false };
+      };
+      const up = left.cy <= right.cy ? left : right;
+      const lo = up === left ? right : left;
+      const upEnd = aEnd(up, 1);
+      const loEnd = aEnd(lo, -1);
+      const segs = [`M ${upEnd.a.x} ${upEnd.a.y}`];
+      if (upEnd.side) {
+        segs.push(`L ${midX} ${upEnd.a.y}`);
+      }
+      segs.push(`L ${midX} ${loEnd.a.y}`);
+      if (loEnd.side) {
+        segs.push(`L ${loEnd.a.x} ${loEnd.a.y}`);
+      }
+      return {
+        d: segs.join(' '),
+        crossRow: true,
+        blocked: false,
+        junction: { x: midX, y: loEnd.a.y },
+      };
     }
-    const aL = this.anchorAt(left.id, 'R', dirL, x1, left.cy);
-    const aR = this.anchorAt(right.id, 'L', dirR, x2, right.cy);
 
-    if (crossRow || aL.y !== aR.y) {
+    // Same-row: level side anchors (lifted when bridging over cards).
+    const dirSide = blocked ? -1 : 0;
+    const aL = this.anchorAt(left.id, 'R', dirSide, x1, left.cy);
+    const aR = this.anchorAt(right.id, 'L', dirSide, x2, right.cy);
+
+    if (aL.y !== aR.y) {
       const midX = (x1 + x2) / 2;
-      return `M ${aL.x} ${aL.y} L ${midX} ${aL.y} L ${midX} ${aR.y} L ${aR.x} ${aR.y}`;
+      const lowA = aL.y >= aR.y ? aL : aR;
+      return {
+        d: `M ${aL.x} ${aL.y} L ${midX} ${aL.y} L ${midX} ${aR.y} L ${aR.x} ${aR.y}`,
+        crossRow: true,
+        blocked: false,
+        junction: { x: midX, y: lowA.y },
+      };
     }
     if (!blocked) {
-      return `M ${aL.x} ${aL.y} L ${aR.x} ${aR.y}`;
+      return {
+        d: `M ${aL.x} ${aL.y} L ${aR.x} ${aR.y}`,
+        crossRow: false,
+        blocked: false,
+        junction: { x: (x1 + x2) / 2, y: aL.y },
+      };
     }
 
     if (!this.bridgeLanes) {
@@ -360,10 +405,22 @@ export default class TreeRenderer {
     const xa = x1 + gap;
     const xb = x2 - gap;
     const r = Math.max(2, Math.min(10, gap, (y - top) / 2, Math.abs(xb - xa) / 2));
-    return `M ${x1} ${y} L ${xa - r} ${y} Q ${xa} ${y} ${xa} ${y - r}`
-      + ` L ${xa} ${top + r} Q ${xa} ${top} ${xa + r} ${top}`
-      + ` L ${xb - r} ${top} Q ${xb} ${top} ${xb} ${top + r}`
-      + ` L ${xb} ${y - r} Q ${xb} ${y} ${xb + r} ${y} L ${x2} ${y}`;
+    return {
+      d: `M ${x1} ${y} L ${xa - r} ${y} Q ${xa} ${y} ${xa} ${y - r}`
+        + ` L ${xa} ${top + r} Q ${xa} ${top} ${xa + r} ${top}`
+        + ` L ${xb - r} ${top} Q ${xb} ${top} ${xb} ${top + r}`
+        + ` L ${xb} ${y - r} Q ${xb} ${y} ${xb + r} ${y} L ${x2} ${y}`,
+      crossRow: false,
+      blocked: true,
+      junction: { x: (x1 + x2) / 2, y },
+    };
+  }
+
+  /**
+   * String-only convenience over spouseBarPathInfo (drawEdges needs just `d`).
+   */
+  spouseBarPath(left, right, rects, laneXs) {
+    return this.spouseBarPathInfo(left, right, rects, laneXs).d;
   }
 
   /**
@@ -454,6 +511,29 @@ export default class TreeRenderer {
 
     const trunkFrom = this.extraSpouseTrunks(families);
 
+    // Columns already carrying a vertical connector this render — the riser
+    // lanes first. Descent trunks may CROSS other lines, but two families
+    // must never ride the same column: a trunk whose natural spot clashes
+    // (e.g. a couple bar's midpoint landing exactly on another union's
+    // riser lane) slides sideways in 14px steps until its column is free.
+    const claimedX = [];
+    if (this.routeX) {
+      this.routeX.forEach((bucket) => {
+        Object.keys(bucket.parentPaths).forEach((k) => {
+          bucket.parentPaths[k].forEach((x) => claimedX.push(x));
+        });
+      });
+    }
+    const claimColumn = (want) => {
+      const clash = (x) => claimedX.some((c) => Math.abs(c - x) < 12);
+      let x = want;
+      for (let k = 1; clash(x) && k <= 8; k += 1) {
+        x = want + (k % 2 === 1 ? 1 : -1) * Math.ceil(k / 2) * 14;
+      }
+      claimedX.push(x);
+      return x;
+    };
+
     families.forEach((family) => {
       const pc = family.parents
         .filter((id) => nodePositions[id])
@@ -482,33 +562,48 @@ export default class TreeRenderer {
 
       // Couple bar — attaches to the SIDES of the partner cards, bridging over any
       // card that sits between the partners. Drawn before the trunk so the couple
-      // bar owns the un-staggered side anchors.
+      // bar owns the un-staggered side anchors. A cross-row bar rides the dummy
+      // lane the layout reserved for the parent→hub riser: guaranteed-empty
+      // columns, so it stops cutting across cards on intermediate rows.
+      const routes = this.routeX ? this.routeX.get(family.id) : null;
+      const upperP = pc.reduce((a, b) => (b.cy < a.cy ? b : a));
+      const barLanes = routes && routes.parentPaths ? routes.parentPaths[upperP.id] : null;
       let barG = null;
+      let barInfo = null;
       if (twoParents) {
-        barG = this.appendEdge(g, this.spouseBarPath(left, right, rects), 'itree-edge--spouse', {
+        barInfo = this.spouseBarPathInfo(left, right, rects, barLanes);
+        barG = this.appendEdge(g, barInfo.d, 'itree-edge--spouse', {
           kind: 'SPOUSE', fam: family.id, from: left.id, to: right.id,
         });
       }
 
-      // Where the filiation trunk starts. An *extra* union drops from the extra
-      // partner's own BOTTOM edge; the main (or only) union hangs from the couple
-      // bar — the centre of the gap between partners for a same-row couple, or the
-      // lower parent's bottom edge otherwise — so it never pierces a card.
+      // Where the filiation trunk starts: hanging off the couple line itself
+      // whenever the bar is a clean segment — its middle for a same-row pair,
+      // the corner where a cross-row bar reaches the lower row — so whose
+      // children these are reads at a glance. Bridged bars (cards in between)
+      // fall back to the extra partner's BOTTOM edge, and single parents drop
+      // from their own card.
       const extra = trunkFrom.get(family.id);
       const extraP = extra ? pc.find((p) => p.id === extra) : null;
       const meanChildX = cc.reduce((s, c) => s + c.cx, 0) / cc.length;
       let ux;
       let originY;
-      if (extraP) {
+      if (barInfo && !barInfo.blocked) {
+        // A cross-row junction IS its own riser lane (already claimed): the
+        // trunk continues that same column on purpose. Same-row bar mids get
+        // deconflicted so they never ride another family's lane.
+        ux = barInfo.crossRow ? barInfo.junction.x : claimColumn(barInfo.junction.x);
+        originY = barInfo.junction.y;
+      } else if (extraP) {
         const at = this.anchorAt(extraP.id, 'B', meanChildX - extraP.cx, extraP.cx, extraP.cy + hh);
-        ux = at.x;
+        ux = claimColumn(at.x);
         originY = at.y;
       } else if (sameRow) {
-        ux = (left.cx + right.cx) / 2;
+        ux = claimColumn((left.cx + right.cx) / 2);
         originY = left.cy;
       } else {
         const at = this.anchorAt(lower.id, 'B', meanChildX - lower.cx, lower.cx, lower.cy + hh);
-        ux = at.x;
+        ux = claimColumn(at.x);
         originY = at.y;
       }
 
@@ -520,7 +615,13 @@ export default class TreeRenderer {
         ly = hub ? hub.cy : originY + hh + 40;
       }
       cc.forEach((c) => {
-        const at = this.anchorAt(c.id, 'T', ux - c.cx, c.cx, c.cy - hh);
+        // A trunk that runs over the child's own card enters straight down
+        // at its column, with no arrival stagger — the jog only makes sense
+        // when the child genuinely sits off to one side.
+        const under = Math.abs(ux - c.cx) <= this.config.cardW / 2 - 10;
+        const at = under
+          ? this.anchorAt(c.id, 'T', 0, ux, c.cy - hh)
+          : this.anchorAt(c.id, 'T', ux - c.cx, c.cx, c.cy - hh);
         const busY = Math.min(Math.max(ly, originY + 12), at.y - 6);
         const r = Math.min(
           10,
@@ -900,6 +1001,39 @@ export default class TreeRenderer {
       });
     });
 
+    // Cross-row unions: glue the riser's dummy (the reserved column the
+    // promoted partner descends through) to the on-layer partner, so the
+    // riser lands right beside them and the couple bar arrives at their side
+    // without crossing anyone in between.
+    const glue = new Map();
+    (graph.chains || []).forEach((ch) => {
+      if (ch.role !== 'parent' || ch.fam == null || ch.dummies.length === 0) {
+        return;
+      }
+      const fam = families.find((f) => f.id === ch.fam);
+      if (!fam) {
+        return;
+      }
+      const partner = fam.parents.find((p) => p !== ch.end && byId.has(p));
+      if (!partner) {
+        return;
+      }
+      const pRank = byId.get(partner).rank;
+      ch.dummies.forEach((dId) => {
+        if (byId.get(dId).rank === pRank) {
+          glue.set(dId, partner);
+        }
+      });
+    });
+
+    // Normalized 0..1 position of every node within its own layer, snapshot
+    // before any regrouping: lets orientation compare neighbours that live on
+    // layers of different sizes (raw orders are incomparable across layers).
+    const posOf = new Map();
+    layers.forEach((ly) => ly.forEach((id, i) => {
+      posOf.set(id, ly.length > 1 ? i / (ly.length - 1) : 0.5);
+    }));
+
     layers.forEach((layer, li) => {
       if (layer.length < 2) {
         return;
@@ -908,23 +1042,49 @@ export default class TreeRenderer {
       const inLayer = new Set(layer);
 
       // Spouse links restricted to co-parents sitting on this same layer (a
-      // cross-row union — partner promoted to another rank — stays unlinked).
+      // cross-row union — partner promoted to another rank — stays unlinked,
+      // but its riser dummy joins the block through the glue below).
       const links = new Map();
+      const link2 = (a, b) => {
+        if (!links.has(a)) {
+          links.set(a, new Set());
+        }
+        if (!links.has(b)) {
+          links.set(b, new Set());
+        }
+        links.get(a).add(b);
+        links.get(b).add(a);
+      };
       families.forEach((f) => {
         const here = f.parents.filter((p) => inLayer.has(p));
         for (let i = 0; i < here.length; i += 1) {
           for (let j = i + 1; j < here.length; j += 1) {
-            if (!links.has(here[i])) {
-              links.set(here[i], new Set());
-            }
-            if (!links.has(here[j])) {
-              links.set(here[j], new Set());
-            }
-            links.get(here[i]).add(here[j]);
-            links.get(here[j]).add(here[i]);
+            link2(here[i], here[j]);
           }
         }
       });
+      glue.forEach((partner, dId) => {
+        if (inLayer.has(dId) && inLayer.has(partner)) {
+          link2(dId, partner);
+        }
+      });
+
+      // Mean normalized position of a node's layout neighbours (hubs
+      // above/below): which side its outside attachments pull it toward.
+      // Lets a couple flip so e.g. a partner who is also in a cross-row
+      // union sits on the side that union hangs on, shortening its riser.
+      const orientOf = (id) => {
+        const nd = byId.get(id);
+        const neigh = [...nd.up, ...nd.down];
+        if (!neigh.length) {
+          return null;
+        }
+        return neigh.reduce((s, n) => s + posOf.get(n), 0) / neigh.length;
+      };
+      const pullOf = (nid) => {
+        const o = orientOf(nid);
+        return o != null ? o : posOf.get(nid);
+      };
 
       // Connected components over the spouse links become blocks; everything
       // else (dummies, hubs, singles) rides along as a one-member block.
@@ -951,7 +1111,7 @@ export default class TreeRenderer {
             }
           });
         }
-        blocks.push(this.chainBlock(comp, links, orderOf));
+        blocks.push(this.chainBlock(comp, links, orderOf, pullOf));
       });
 
       // Sort keys: blocks descending from the same family share the mean of
@@ -996,12 +1156,44 @@ export default class TreeRenderer {
    * flanked convention the junction drawing already assumes.
    */
   // eslint-disable-next-line class-methods-use-this
-  chainBlock(comp, links, orderOf) {
-    if (comp.length <= 2) {
+  chainBlock(comp, links, orderOf, keyOf) {
+    if (comp.length === 2) {
+      // Orient the pair toward its outside attachments: the partner whose
+      // neighbours (their hubs) sit further right goes on the right.
+      const [p, q] = comp;
+      const kp = keyOf ? keyOf(p) : null;
+      const kq = keyOf ? keyOf(q) : null;
+      if (kp != null && kq != null && kp !== kq) {
+        return kp < kq ? [p, q] : [q, p];
+      }
       return [...comp].sort((a, b) => orderOf.get(a) - orderOf.get(b));
+    }
+    if (comp.length < 2) {
+      return [...comp];
     }
     const compSet = new Set(comp);
     const degOf = (id) => [...links.get(id)].filter((s) => compSet.has(s)).length;
+
+    // Star (one shared pivot with several attachments — multi-marriage, or a
+    // couple plus riser dummies): flank the pivot, each spoke on the side its
+    // own attachments pull toward, so bars and risers stay short and clear.
+    // Riser dummies are pinned right against the pivot: their lane MUST land
+    // beside the partner or the cross-row bar would cross the outer spokes.
+    const maxDeg = Math.max(...comp.map(degOf));
+    if (maxDeg === comp.length - 1 && comp.length > 2) {
+      const pivot = comp.find((id) => degOf(id) === comp.length - 1);
+      const key = keyOf || ((id) => orderOf.get(id));
+      const pk = key(pivot);
+      const spokes = comp.filter((id) => id !== pivot);
+      const isDummy = (id) => id.indexOf('__d') === 0;
+      const byKey = (a, b) => key(a) - key(b);
+      const leftS = spokes.filter((id) => !isDummy(id) && key(id) <= pk).sort(byKey);
+      const rightS = spokes.filter((id) => !isDummy(id) && key(id) > pk).sort(byKey);
+      const leftD = spokes.filter((id) => isDummy(id) && key(id) <= pk).sort(byKey);
+      const rightD = spokes.filter((id) => isDummy(id) && key(id) > pk).sort(byKey);
+      return [...leftS, ...leftD, pivot, ...rightD, ...rightS];
+    }
+
     const ends = comp.filter((id) => degOf(id) <= 1);
     const start = (ends.length ? ends : comp)
       .slice()
@@ -1201,11 +1393,18 @@ export default class TreeRenderer {
 
       if (edge.kind === 'SPOUSE' || edge.kind === 'SIBLING') {
         // Same convention as a family couple bar: leave and enter by the card
-        // SIDES, bridging over any card that sits in between.
+        // SIDES, bridging over any card that sits in between. A cross-row
+        // childless union rides its reserved hub-riser lane too.
         const left = a.cx <= b.cx ? a : b;
         const right = a.cx <= b.cx ? b : a;
+        let lanes = null;
+        if (edge.kind === 'SPOUSE' && edge.famId && this.routeX) {
+          const routes = this.routeX.get(edge.famId);
+          const upperId = a.cy <= b.cy ? a.id : b.id;
+          lanes = routes && routes.parentPaths ? routes.parentPaths[upperId] : null;
+        }
         const cls = edge.kind === 'SPOUSE' ? 'itree-edge--spouse' : 'itree-edge--sibling';
-        this.appendEdge(this.svg, this.spouseBarPath(left, right, rects), cls, data);
+        this.appendEdge(this.svg, this.spouseBarPath(left, right, rects, lanes), cls, data);
         return;
       }
 

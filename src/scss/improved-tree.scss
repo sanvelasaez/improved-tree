@@ -1823,6 +1823,134 @@ $sex-colors: (
       }
     }
   }
+
+  // Wider variant for the relation popover with inline editor rows; capped
+  // so an unfolded picker scrolls inside the menu instead of overflowing.
+  &--edit {
+    min-width: 264px;
+    max-height: min(70vh, 430px);
+    overflow-y: auto;
+  }
+}
+
+// Inline member row inside the relation popover: name + pencil, plus the
+// in-place editor (person search + green accept / red cancel) it unfolds.
+.itree-menurow {
+  padding: 0.15rem 0.25rem;
+
+  &__main {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.2rem 0.35rem;
+  }
+
+  &__text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  // Role of the person within the clicked relation (Husband, Mother, Son…).
+  &__role {
+    font-family: $sans;
+    font-size: 0.62rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: $brass;
+  }
+
+  &__name {
+    font-size: 0.85rem;
+    color: #dbe3ec;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__pencil {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    color: #b9c3cf;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+
+    &:hover,
+    &:focus-visible {
+      color: #201603;
+      background: $brass;
+      outline: none;
+    }
+  }
+
+  &__editor {
+    padding: 0.15rem 0.35rem 0.3rem;
+    font-size: 0.8rem;
+    color: #b9c3cf;
+  }
+
+  &__search {
+    margin-bottom: 0.35rem;
+  }
+
+  &__actions {
+    display: flex;
+    gap: 0.35rem;
+    justify-content: flex-end;
+
+    button {
+      display: grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      border: 0;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.12s ease, opacity 0.12s ease;
+    }
+  }
+
+  &__ok {
+    color: #eaf7ea;
+    background: rgba(46, 160, 67, 0.8);
+
+    &:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    &:hover:not(:disabled),
+    &:focus-visible:not(:disabled) {
+      background: rgba(46, 160, 67, 1);
+      outline: none;
+    }
+  }
+
+  &__no {
+    color: #ffecec;
+    background: rgba(178, 58, 58, 0.7);
+
+    &:hover,
+    &:focus-visible {
+      background: rgba(178, 58, 58, 0.95);
+      outline: none;
+    }
+  }
+
+  &__error {
+    margin-top: 0.3rem;
+    font-size: 0.75rem;
+    color: #e8a0a0;
+  }
 }
 
 // Collapse/expand toggles

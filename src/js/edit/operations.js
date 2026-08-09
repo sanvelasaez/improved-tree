@@ -166,16 +166,16 @@ function memberSlot(family, xref) {
   return null;
 }
 
-// change-family-members payload with one member swapped for another person.
-function replaceFields(family, oldXref, newXref, slot) {
-  const keep = (stub) => (stub ? stub.xref : '');
+// change-family-members payload with any number of members swapped at once:
+// changes = { oldXref: newXref }. Untouched slots re-post their current xref.
+function replaceManyFields(family, changes) {
+  const swap = (xref) => (changes[xref] != null ? changes[xref] : xref);
+  const slot = (stub) => (stub ? swap(stub.xref) : '');
   return {
     xref: family.famId,
-    HUSB: slot === 'husb' ? newXref : keep(family.husb),
-    WIFE: slot === 'wife' ? newXref : keep(family.wife),
-    'CHIL[]': (family.children || []).map(
-      (c) => (slot === 'child' && c.xref === oldXref ? newXref : c.xref),
-    ),
+    HUSB: slot(family.husb),
+    WIFE: slot(family.wife),
+    'CHIL[]': (family.children || []).map((c) => swap(c.xref)),
   };
 }
 
@@ -470,14 +470,13 @@ export default function createOperations({
   }
 
   /**
-   * loadContext for family (edge) operations: tries each candidate anchor in
-   * turn until one yields an editable context that lists famId. One locked
-   * endpoint must not veto an action that only needs the FAMILY's permission
-   * (change-family-members checks the family, not the clicked person).
-   * Returns { ctx, family } or null after showing the right message.
+   * Resolve the editable family behind a relation line, silently (no popup):
+   * tries each candidate anchor in turn until one yields an editable context
+   * that lists famId. One locked endpoint must not veto an action that only
+   * needs the FAMILY's permission (change-family-members checks the family,
+   * not the clicked person). Returns { ctx, family } or { error: i18nKey }.
    */
-  async function loadFamilyContext(title, anchors, famId) {
-    popup.open({ title, content: messageContent(t('loading')) });
+  async function resolveFamilyCore(anchors, famId) {
     let fetched = false;
     for (let i = 0; i < anchors.length; i += 1) {
       let ctx = null;
@@ -499,8 +498,22 @@ export default function createOperations({
         }
       }
     }
-    showMessage(title, fetched ? t('notEditable') : t('ctxError'));
-    return null;
+    return { error: fetched ? 'notEditable' : 'ctxError' };
+  }
+
+  /**
+   * resolveFamilyCore wrapped in the popup chrome, for the flows that DO run
+   * inside a popup (remove member, delete union): shows "Cargando…" while
+   * resolving and the right message on failure. Returns { ctx, family }|null.
+   */
+  async function loadFamilyContext(title, anchors, famId) {
+    popup.open({ title, content: messageContent(t('loading')) });
+    const resolved = await resolveFamilyCore(anchors, famId);
+    if (resolved.error) {
+      showMessage(title, t(resolved.error));
+      return null;
+    }
+    return resolved;
   }
 
   function parentPlan(ctx, kind, title) {
@@ -857,58 +870,44 @@ export default function createOperations({
     },
 
     /**
-     * Swap one member of a family (HUSB/WIFE slot or one CHIL entry) for an
-     * existing person picked in a search form. anchors = candidate members
-     * whose EditContext may list the family — the child end for a filiation
-     * line, either partner for a union.
+     * Resolve the editable family behind a relation line WITHOUT any popup —
+     * the in-menu inline editor drives its own UI. The menu prefetches this
+     * as soon as it opens so the picker is ready by the time the pencil is
+     * clicked. Returns { ctx, family } or { error: i18nKey }.
      */
-    async replaceMember(anchors, famId, oldXref, oldLabel) {
-      const title = oldLabel ? `${t('replacePerson')} ${oldLabel}` : t('editRelation');
-      const found = await loadFamilyContext(title, anchors, famId);
-      if (!found) {
-        return;
-      }
-      const { ctx, family } = found;
+    resolveFamily(anchors, famId) {
+      return resolveFamilyCore(anchors, famId);
+    },
+
+    /**
+     * Submit one inline member swap (oldXref → newXref) against a family
+     * already obtained from resolveFamily. Validates synchronously; returns
+     * null on success (op queued, toasts/refresh take over) or the i18n key
+     * of the rejection for the inline error line. Picking the same person
+     * counts as "keep" and succeeds without posting anything.
+     */
+    swapMember(resolved, oldXref, newXref, label) {
+      const { ctx, family } = resolved;
       if (!family.actions) {
-        showMessage(title, t('notEditable'));
-        return;
+        return 'notEditable';
       }
-      const slot = memberSlot(family, oldXref);
-      if (!slot) {
-        showMessage(title, t('ctxError'));
-        return;
+      if (memberSlot(family, oldXref) === null) {
+        return 'ctxError';
       }
-      const form = linkForm({ searchUrl: ctx.actions.search });
-      wireCancel(form.el);
-      form.el.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const values = form.getValues();
-        if (!values.xref) {
-          form.showError(t('linkPersonRequired'));
-          return;
-        }
-        if (values.xref === oldXref) {
-          form.showError(t('replaceSamePerson'));
-          return;
-        }
-        if (memberSlot(family, values.xref)) {
-          form.showError(t('replaceAlreadyMember'));
-          return;
-        }
-        popup.close();
-        editService.submit({
-          label: title,
-          url: ctx.actions.changeFamilyMembers,
-          fields: replaceFields(family, oldXref, values.xref, slot),
-          expect: 'redirect',
-          affected: [ctx.xref, oldXref, values.xref],
-        });
+      if (newXref === oldXref) {
+        return null;
+      }
+      if (memberSlot(family, newXref) !== null) {
+        return 'replaceAlreadyMember';
+      }
+      editService.submit({
+        label: label ? `${t('editRelation')} — ${label}` : t('editRelation'),
+        url: ctx.actions.changeFamilyMembers,
+        fields: replaceManyFields(family, { [oldXref]: newXref }),
+        expect: 'redirect',
+        affected: [ctx.xref, oldXref, newXref],
       });
-      popup.open({
-        title,
-        content: form.el,
-        onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
-      });
+      return null;
     },
 
     /**
