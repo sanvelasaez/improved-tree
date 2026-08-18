@@ -16,7 +16,25 @@
       "Bash(xargs grep -l \"main-blocks\\\\|available-blocks\")",
       "mcp__playwright__browser_run_code_unsafe",
       "mcp__playwright__browser_network_requests",
-      "mcp__playwright__browser_network_request"
+      "mcp__playwright__browser_network_request",
+      "Bash(git -C \"C:/Users/0020415/workspace/webtrees/webtree-docker/www/improved-tree\" ls-files -s src/js/TreeRenderer.js src/js/i18n.js src/js/improved-tree.js src/scss/improved-tree.scss)",
+      "Bash(awk ' *)",
+      "mcp__playwright__browser_resize",
+      "Bash(grep '\\\\$border-color')",
+      "Bash(echo \"\\(exit $?\\)\")",
+      "Bash(awk 'NR>=1366 && NR<=1400 && length\\($0\\)>100 {printf \"improved-tree.js:%d \\(%d\\)\\\\n\", NR, length\\($0\\)}' src/js/improved-tree.js)",
+      "Bash(awk 'NR>=1533 && NR<=1548 && length\\($0\\)>100 {printf \"improved-tree.js:%d \\(%d\\)\\\\n\", NR, length\\($0\\)}' src/js/improved-tree.js)",
+      "Bash(awk 'NR>=350 && NR<=680 && length\\($0\\)>100 {printf \"TreeRenderer.js:%d \\(%d\\) %s\\\\n\", NR, length\\($0\\), $0}' src/js/TreeRenderer.js)",
+      "mcp__playwright__browser_press_key",
+      "Bash(./node_modules/.bin/eslint src/js/)",
+      "mcp__playwright__browser_type",
+      "Bash(awk '{ match\\($0,/^[ ]*/\\); d=RLENGTH/2; if \\($0 ~ /\\\\{[ ]*$/ && d>=4\\) print NR\": depth \"d\" -> \"$0 }' src/scss/improved-tree.scss)",
+      "mcp__playwright__browser_hover",
+      "Bash(awk '{ n=match\\($0,/[^ ]/\\); if\\(n>0\\){ ind=n-1; if\\(ind>maxi\\){maxi=ind} } if\\($0 ~ /\\\\{[ ]*$/\\){ n=match\\($0,/[^ ]/\\); ind=n-1; if\\(ind>=6\\) print NR\": indent \"ind\" \\(\"\\(ind/2\\)+1\" niveles\\) -> \"$0 } } END{ print \"MAX indent: \"maxi\" spaces = depth \"\\(maxi/2\\) }' src/scss/improved-tree.scss)",
+      "Bash(grep -c '\\\\$border-color' src/scss/improved-tree.scss)",
+      "Bash(grep -n '#{\\\\$brass' src/scss/improved-tree.scss)",
+      "Bash(xargs wc -l)",
+      "mcp__playwright__browser_tabs"
     ]
   },
   "enabledMcpjsonServers": [

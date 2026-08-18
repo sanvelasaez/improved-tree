@@ -459,7 +459,14 @@ export default function createOperations({
     try {
       ctx = await editService.fetchEditContext(editContextUrl, xref);
     } catch (err) {
-      showMessage(title, t('ctxError'));
+      if (popup.isOpen()) {
+        showMessage(title, t('ctxError'));
+      }
+      return null;
+    }
+    // Closing the "loading" popup is a cancel: the resolved fetch must not
+    // resurrect the form (nor leave an orphan overlay).
+    if (!popup.isOpen()) {
       return null;
     }
     if (!ctx || ctx.canEdit === false) {
@@ -509,6 +516,10 @@ export default function createOperations({
   async function loadFamilyContext(title, anchors, famId) {
     popup.open({ title, content: messageContent(t('loading')) });
     const resolved = await resolveFamilyCore(anchors, famId);
+    // Same cancel semantics as loadContext: user closed while resolving.
+    if (!popup.isOpen()) {
+      return null;
+    }
     if (resolved.error) {
       showMessage(title, t(resolved.error));
       return null;

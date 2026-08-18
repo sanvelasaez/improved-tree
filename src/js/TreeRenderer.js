@@ -2,6 +2,8 @@
  * TreeRenderer - Handles SVG rendering and interaction
  */
 
+import t from './i18n';
+
 // Module-level cache of graph responses, keyed by full request URL (params
 // included). Shared by every renderer so reopening the overlay — or toggling an
 // option back to a previous combo — renders from memory with no network round
@@ -43,6 +45,9 @@ export default class TreeRenderer {
     this.onAddMedia = options.onAddMedia || null;
     this.onAddRelative = options.onAddRelative || null;
     this.onEdgeSelect = options.onEdgeSelect || null;
+    // Called when an interactive graph fetch fails (never for prefetches), so
+    // the shell can surface it (toast); without it a failed load was silent.
+    this.onLoadError = options.onLoadError || null;
     this.selectedXref = null;
     // Monotonic token so a slow graph fetch can't overwrite a newer one.
     this.loadSeq = 0;
@@ -121,6 +126,12 @@ export default class TreeRenderer {
         console.error('Error loading graph:', error);
         this.showLoading(false);
         this.setReloading(false);
+        if (this.onLoadError) {
+          this.onLoadError(error);
+        } else if (!this.currentGraph) {
+          // No shell to toast through and nothing on screen: say it in place.
+          this.showError(t('graphLoadError'));
+        }
         return null;
       });
   }
@@ -154,7 +165,7 @@ export default class TreeRenderer {
    */
   renderGraph(graph) {
     if (!graph.nodes || graph.nodes.length === 0) {
-      this.showError('No data available');
+      this.showError(t('noGraphData'));
       return;
     }
 
@@ -1919,9 +1930,9 @@ export default class TreeRenderer {
   }
 
   makeTitle(text) {
-    const t = document.createElementNS(this.svgNS, 'title');
-    t.textContent = text;
-    return t;
+    const titleEl = document.createElementNS(this.svgNS, 'title');
+    titleEl.textContent = text;
+    return titleEl;
   }
 
   // eslint-disable-next-line class-methods-use-this
@@ -2431,8 +2442,10 @@ export default class TreeRenderer {
    */
   showError(message) {
     const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    text.setAttribute('x', '10');
-    text.setAttribute('y', '20');
+    text.setAttribute('x', '50%');
+    text.setAttribute('y', '50%');
+    text.setAttribute('text-anchor', 'middle');
+    text.setAttribute('class', 'itree-svg-error');
     text.textContent = message;
     this.svg.appendChild(text);
   }

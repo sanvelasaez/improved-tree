@@ -150,7 +150,9 @@ export default class FormPopup {
     if (this.isTop()) {
       const first = this.dialog.querySelector(FOCUSABLE);
       if (first) {
-        first.focus();
+        // preventScroll: focusing must never scroll an ancestor (the tree
+        // stage is a clipped viewport that would shift and stay shifted).
+        first.focus({ preventScroll: true });
       }
     }
   }
@@ -188,7 +190,9 @@ export default class FormPopup {
     // the popup below in the stack — isConnected still holds there, so focus
     // returns into that popup.
     if ((wasTop || hadFocus) && trigger && trigger.isConnected && trigger.focus) {
-      trigger.focus();
+      // preventScroll: the trigger often lives inside the SVG stage; a plain
+      // focus() scroll-into-views the stage and knocks the whole shell off.
+      trigger.focus({ preventScroll: true });
     }
   }
 

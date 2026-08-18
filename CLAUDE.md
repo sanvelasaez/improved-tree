@@ -3,7 +3,7 @@
 Módulo custom de webtrees 2.2.x que dibuja el árbol genealógico (SVG) como tab del individuo y como chart independiente.
 
 Este directorio es la **fuente editable**. El código instalado es una copia compilada.
-Para build/estructura/endpoint completos ver `README.md`; para diseño interno ver `ARCHITECTURE.md`.
+Para build/estructura/endpoint completos ver `README.md`.
 Este archivo solo recoge lo **no evidente** para editar y probar cambios.
 
 ## Dónde se sirve (crítico)
@@ -42,6 +42,19 @@ Gotchas al verificar visualmente:
 3. El tab es **AJAX**: el SVG se rellena al activarse el tab; espera ~1–2 s tras la recarga antes de capturar.
 4. El asset se cachea por `hash=filemtime`; el build actualiza el mtime, así que una recarga real trae el bundle nuevo.
 5. **Capturas** → guardarlas en `.playwright-mcp/` (pasar `filename: ".playwright-mcp/nombre.png"`). Está en `.gitignore`.
+
+## Regla: compatible con cualquier tema
+
+El módulo debe verse y funcionar igual con **cualquier tema** de webtrees activo. Nunca usar clases/etiquetas de estilo preexistentes (ni `.wt-*` ni del tema): solo clases propias `itree-*`. Los overlays (shell, popups, toasts) se montan como **hijos directos de `<body>`** — dentro del layout de un tema, cualquier ancestro con `transform`/`filter`/`contain` se convierte en containing block del `position: fixed` y encoge el shell. Por eso `mountShell` re-ancla el shell a `<body>` y `.itree-fs` lleva `width: 100vw; height: 100dvh` además de `inset: 0`.
+
+## Diseño interno (lo no evidente)
+
+- **Componentes**: `ImprovedTreeModule.php` (módulo: Block, Chart, Config, Custom, Global y Menu — ya **no** implementa Tab; `tab.phtml` es un banner CTA en la ficha del individuo que abre el chart). `GraphBuilder.php` construye el grafo. `module.php` hace `require` explícito de las clases (webtrees no autocarga namespaces de terceros).
+- **Endpoints AJAX** (todos GET salvo `postAdmin`): `Chart`, `Tree` (página completa), `Modal`, `Graph`, `Individual` (detalle del panel), `EditContext`, `Search`, `Admin`. Todos validan con `Validator` + `Auth::checkComponentAccess`.
+- **GraphBuilder**: BFS por niveles intercalando ascendencia/descendencia hasta `limit` (deja `meta.truncated`). Ascendencia nunca expande `spouseFamilies()` de un ancestro (evita explosión hacia tíos). Implex: individuo alcanzado por 2+ caminos se marca `isImplex`, no se duplica. Generación: root 0, ascendientes +, descendientes −. La **privacidad se aplica al construir** (`canShow`/`canShowName` en `addNode`) — por eso la clave de caché del grafo incluye el nivel de acceso.
+- **Seguridad**: `limit = min(pedido, maxNodesForUser(rol))` siempre en servidor; nunca se expone GEDCOM crudo.
+- **Sesión PHP**: los endpoints read-only (`Graph`, `Individual`, `Search`) llaman `Session::save()` tras los checks para liberar el write-lock — sin esto, el prefetch en background serializa y bloquea las peticiones interactivas. NO liberarlo en `Modal`/`EditContext` (los formularios pueden escribir el token CSRF en sesión).
+- **Cachés**: grafo y detalle se cachean en fichero por clave que incluye versión, árbol, acceso y `treeChangeStamp` (cualquier edición las retira). En cliente, `GRAPH_CACHE` (FIFO 24) + prefetch cancelable de los nodos visibles.
 
 ## Modelo de datos del render (para editar el aspecto)
 

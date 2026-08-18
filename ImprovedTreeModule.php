@@ -42,6 +42,7 @@ use Fisharebest\Webtrees\Module\ModuleMenuTrait;
 use Fisharebest\Webtrees\Menu;
 use Fisharebest\Webtrees\Registry;
 use Fisharebest\Webtrees\Services\SearchService;
+use Fisharebest\Webtrees\Session;
 use Fisharebest\Webtrees\Tree;
 use Fisharebest\Webtrees\Validator;
 use Fisharebest\Webtrees\View;
@@ -71,7 +72,7 @@ final class ImprovedTreeModule extends AbstractModule implements
 
     public const CUSTOM_TITLE = 'Improved Tree';
     public const CUSTOM_AUTHOR = 'sanvelas';
-    public const CUSTOM_VERSION = '1.5.3';
+    public const CUSTOM_VERSION = '1.5.4';
 
     // Allowed values / ranges for admin preferences.
     private const ALLOWED_MODES = ['vertical'];
@@ -187,6 +188,25 @@ final class ImprovedTreeModule extends AbstractModule implements
         if (str_starts_with($language, 'es')) {
             return [
                 'Interactive tree'                => 'Árbol interactivo',
+                'Improved tree of %s'             => 'Árbol interactivo de %s',
+                'Collapse'                        => 'Contraer',
+                'The tree was truncated because it reached the node limit for your role.'
+                                                  => 'El árbol se ha truncado al alcanzar el límite de nodos de tu rol.',
+                'Defaults'                        => 'Valores por defecto',
+                'Default ancestor depth'          => 'Profundidad de ascendientes por defecto',
+                'Default descendant depth'        => 'Profundidad de descendientes por defecto',
+                'Include spouses by default'      => 'Incluir cónyuges por defecto',
+                'Include siblings by default'     => 'Incluir hermanos por defecto',
+                'Show photos by default'          => 'Mostrar fotos por defecto',
+                'Show dates by default'           => 'Mostrar fechas por defecto',
+                'Node limits'                     => 'Límites de nodos',
+                'The maximum number of individuals rendered in a single tree, by role. Requests for more are truncated.'
+                                                  => 'Número máximo de individuos dibujados en un árbol, por rol. Las peticiones que lo superen se truncan.',
+                'Maximum nodes for visitors'      => 'Máximo de nodos para visitantes',
+                'Maximum nodes for logged-in users'
+                                                  => 'Máximo de nodos para usuarios registrados',
+                'Maximum nodes for administrators'
+                                                  => 'Máximo de nodos para administradores',
                 'Kinship level'                   => 'Nivel de parentesco',
                 'Default kinship level'           => 'Nivel de parentesco por defecto',
                 'When set, the tree shows everyone within this many kinship links, replacing the ancestor/descendant depths. Spouse links are free, so a couple always appears together.'
@@ -487,6 +507,10 @@ final class ImprovedTreeModule extends AbstractModule implements
         $individual = Registry::individualFactory()->make($xref, $tree);
         $individual = Auth::checkIndividualAccess($individual, false, true);
 
+        // Read-only endpoint: release the session write-lock so parallel AJAX
+        // (panel detail, edit forms) is not serialised behind graph builds.
+        Session::save();
+
         $mode                  = Validator::queryParams($request)->string('mode', $this->preference('default_mode'));
         $ancestor_depth        = Validator::queryParams($request)->isBetween(self::MIN_DEPTH, self::MAX_DEPTH)->integer('ancestor_depth', (int) $this->preference('default_ancestor_depth'));
         $descendant_depth      = Validator::queryParams($request)->isBetween(self::MIN_DEPTH, self::MAX_DEPTH)->integer('descendant_depth', (int) $this->preference('default_descendant_depth'));
@@ -591,6 +615,9 @@ final class ImprovedTreeModule extends AbstractModule implements
 
         $individual = Registry::individualFactory()->make($xref, $tree);
         $individual = Auth::checkIndividualAccess($individual, false, true);
+
+        // Read-only: free the session lock (see getGraphAction).
+        Session::save();
 
         $cache_key = implode('|', [
             'improved-tree-detail',
@@ -783,6 +810,9 @@ final class ImprovedTreeModule extends AbstractModule implements
         $user = Validator::attributes($request)->user();
 
         Auth::checkComponentAccess($this, ModuleChartInterface::class, $tree, $user);
+
+        // Read-only: free the session lock (see getGraphAction).
+        Session::save();
 
         $q = trim(Validator::queryParams($request)->string('q', ''));
 

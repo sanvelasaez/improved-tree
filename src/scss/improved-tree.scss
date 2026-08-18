@@ -214,6 +214,13 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 .itree-fs {
   position: fixed;
   inset: 0;
+  // Explicit size on top of inset: if a theme ancestor ever becomes the
+  // containing block (transform/filter/contain), inset alone would shrink
+  // the shell to that box instead of the window.
+  width: 100vw;
+  height: 100vh;
+  // stylelint-ignore-next-line — dvh keeps mobile URL bars out of the height
+  height: 100dvh;
   z-index: 1055;
   display: flex;
   flex-direction: column;
@@ -656,7 +663,9 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__stage {
     position: relative;
     flex: 1 1 auto;
-    overflow: hidden;
+    // clip, not hidden: hidden still lets focus()/scrollIntoView scroll the
+    // box programmatically, which shifts the whole shell and never restores.
+    overflow: clip;
   }
 
   &__svg {
@@ -669,6 +678,16 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     &.itree-dragging {
       cursor: grabbing;
     }
+  }
+
+  // In-SVG error message (fallback when there is no toast host): must stay
+  // legible over the dark stage.
+  .itree-svg-error {
+    fill: #e8ecf3;
+    font-size: 15px;
+    paint-order: stroke;
+    stroke: rgba(13, 18, 25, 0.85);
+    stroke-width: 4px;
   }
 
   &__zoom {
@@ -2160,6 +2179,13 @@ $sex-colors: (
   border-radius: 10px;
   overflow: hidden;
   z-index: 3;
+  transition: opacity 0.18s ease;
+
+  // The legend popover unfolds over this corner: yield while it is open.
+  .itree-fs--legend-open & {
+    opacity: 0;
+    pointer-events: none;
+  }
 
   &__svg {
     display: block;
@@ -3086,6 +3112,13 @@ button.itree-edit {
 
 // Print — drop the chrome, show the tree
 @media print {
+  // Trees are wide: a landscape sheet uses the paper far better than the
+  // default portrait, which left the tree as a small band at the top.
+  @page {
+    size: landscape;
+    margin: 10mm;
+  }
+
   .itree-fs {
     position: static;
     color: #000;
@@ -3107,6 +3140,13 @@ button.itree-edit {
 
   .itree-fs__stage {
     position: static;
+    // The screen clip would cut a tall tree off at one sheet.
+    overflow: visible;
+    // Centre the tree on the sheet instead of leaving it glued to the top.
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 96vh;
   }
 
   .itree-fs__svg {
@@ -3114,6 +3154,7 @@ button.itree-edit {
     transform: none !important;
     width: 100%;
     height: auto;
+    max-height: 96vh; // one sheet: preserveAspectRatio scales it to fit
   }
 
   .itree-card {

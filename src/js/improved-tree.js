@@ -502,6 +502,15 @@ function mountShell(shellEl, options = {}) {
   }
   shellEl.setAttribute('data-itree-initialized', '1');
 
+  // The shell is position:fixed and must size against the window. Rendered
+  // inside a theme's layout, any ancestor with transform/filter/contain would
+  // silently become its containing block and shrink it to that box — so hoist
+  // it to <body>, where no theme rule can interfere. Listeners survive the
+  // move (appendChild re-parents the same node).
+  if (shellEl.parentElement && shellEl.parentElement !== document.body) {
+    document.body.appendChild(shellEl);
+  }
+
   const graphUrl = shellEl.dataset.graphUrl || '';
   const svg = shellEl.querySelector('[data-itree-svg]');
 
@@ -687,7 +696,15 @@ function mountShell(shellEl, options = {}) {
   let pos = -1;
   let suppressHistory = false;
 
-  const renderer = new TreeRenderer(svg);
+  const renderer = new TreeRenderer(svg, {
+    // A failed interactive load must be visible: one persistent error toast
+    // (stable id: repeats replace it instead of stacking).
+    onLoadError: () => {
+      // Re-show, don't stack: dismiss any previous instance of this toast.
+      toastCenter.dismiss('itree-graph-load-error');
+      toastCenter.show({ id: 'itree-graph-load-error', text: t('graphLoadError'), state: 'error' });
+    },
+  });
 
   const isLinkMode = () => parseInt(linkLevel.value, 10) > 0;
 
@@ -888,6 +905,32 @@ function mountShell(shellEl, options = {}) {
       });
   };
 
+  // Background cache-warming of every person on screen (#31), as a cancellable
+  // wave: a re-root discards the stale wave, and a tick landing while an edit
+  // popup is open skips its fetch — the PHP session lock serialises AJAX, so
+  // background requests must never queue in front of interactive ones.
+  let prefetchTimers = [];
+  const cancelPrefetch = () => {
+    prefetchTimers.forEach((id) => window.clearTimeout(id));
+    prefetchTimers = [];
+  };
+  const prefetchVisible = () => {
+    cancelPrefetch();
+    if (!mergedGraph) {
+      return;
+    }
+    mergedGraph.nodes
+      .filter((n) => !n.phantom && n.id !== currentXref)
+      .forEach((n, i) => {
+        prefetchTimers.push(window.setTimeout(() => {
+          if (document.querySelector('.itree-form-popup')) {
+            return;
+          }
+          renderer.prefetchGraph(graphUrl, paramsFor(n.id));
+        }, 800 + i * 350));
+      });
+  };
+
   // Single entry point for navigation, used by both an SVG node click and a
   // relative row in the panel. Re-roots the graph on a new person (async, the
   // old tree stays until the new one arrives) and loads their detail.
@@ -906,6 +949,9 @@ function mountShell(shellEl, options = {}) {
     renderer.setSelectedXref(xref);
 
     if (changed) {
+      // The user is navigating: the pending warm-up wave is for the old
+      // neighbourhood AND would queue in front of this person's requests.
+      cancelPrefetch();
       // Additive: expand around the new person; nobody already on screen is
       // dropped. Guard the follow-up against a newer selection winning the race
       // (fixes the "first tree loaded but second highlighted" glitch).
@@ -915,6 +961,7 @@ function mountShell(shellEl, options = {}) {
         }
         renderer.setSelectedXref(xref);
         renderer.centerOnNode(xref);
+        prefetchVisible();
       });
     } else {
       renderer.centerOnNode(xref);
@@ -1696,6 +1743,7 @@ function mountShell(shellEl, options = {}) {
     if (legendPop && !legendPop.hidden) {
       legendPop.hidden = true;
       legendToggle.setAttribute('aria-expanded', 'false');
+      shellEl.classList.remove('itree-fs--legend-open');
     }
   };
   if (legendToggle && legendPop) {
@@ -1704,6 +1752,9 @@ function mountShell(shellEl, options = {}) {
       const open = legendPop.hidden;
       legendPop.hidden = !open;
       legendToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      // The popover unfolds right over the minimap corner: fade the minimap
+      // out while the legend is open so the two never overlap.
+      shellEl.classList.toggle('itree-fs--legend-open', open);
     });
   }
 
@@ -1863,7 +1914,13 @@ function mountShell(shellEl, options = {}) {
     updateLevelControlsVisibility();
     loadGraph();
   });
-  refreshBtn.addEventListener('click', loadGraph);
+  // A real refresh: drop both caches first, or a cache-first loadGraph would
+  // just repaint the stale snapshot (e.g. edits made by another user).
+  refreshBtn.addEventListener('click', () => {
+    TreeRenderer.clearGraphCache();
+    DETAIL_CACHE.clear();
+    loadGraph().then(() => loadDetail(currentXref));
+  });
   ancestorDepth.addEventListener('change', loadGraph);
   descendantDepth.addEventListener('change', loadGraph);
   includeSiblings.addEventListener('change', loadGraph);
@@ -1983,20 +2040,6 @@ function mountShell(shellEl, options = {}) {
   trail = [{ xref: rootXref, label: rootLabel }];
   pos = 0;
 
-  // After the first tree is on screen, quietly warm the graph cache of every
-  // person shown, staggered so it never competes with foreground work. A later
-  // click on any of them then renders from memory (#31).
-  const prefetchVisible = () => {
-    if (!mergedGraph) {
-      return;
-    }
-    mergedGraph.nodes
-      .filter((n) => !n.phantom && n.id !== currentXref)
-      .forEach((n, i) => {
-        window.setTimeout(() => renderer.prefetchGraph(graphUrl, paramsFor(n.id)), 400 + i * 250);
-      });
-  };
-
   updateLevelControlsVisibility();
   const ready = loadGraph();
   // Once the graph is up, select the root: highlights it, loads its detail and
@@ -2017,6 +2060,7 @@ function mountShell(shellEl, options = {}) {
     // cycle would leak two listeners retaining the whole dead shell.
     editService.removeEventListener('op:settled', onOpSettled);
     window.clearTimeout(editRefreshTimer);
+    cancelPrefetch();
     if (advanced) {
       advanced.dispose();
     }

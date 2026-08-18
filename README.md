@@ -59,8 +59,8 @@ Devuelve JSON `{ root, layout, nodes, edges, meta: { truncated, limit, nodeCount
 
 ## Estado
 
-Implementado: layout vertical, BFS por niveles con recorte por límite de nodos y marca de implex (`isImplex`), zoom + pan + centrar, indicador de árbol truncado, panel admin con preferencias persistidas, límites de nodos por rol (visitante/usuario/admin).
+Implementado: layout vertical, BFS por niveles con recorte por límite de nodos y marca de implex (`isImplex`), zoom + pan + centrar + minimapa, export PNG/SVG/imprimir, expansión/colapso de ramas, búsqueda con autocompletado, historial atrás/adelante, panel lateral de detalles con línea de tiempo, edición en el propio árbol (añadir/enlazar/quitar familiares, editor de individuo), cónyuges fantasma "Desconocido", caché de grafos en servidor y cliente, indicador de árbol truncado, panel admin con preferencias persistidas, límites de nodos por rol (visitante/usuario/admin).
 
-No implementado (fuera de alcance v1): otros layouts (radial, ancestros/descendientes-only), export PNG/SVG, expansión/colapso de ramas, minimapa, caché de grafos.
+No implementado (fuera de alcance v1): otros layouts (radial, ancestros/descendientes-only).
 
-Ver `ARCHITECTURE.md` para el detalle de diseño.
+El diseño interno no evidente está documentado en `CLAUDE.md`.
