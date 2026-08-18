@@ -40,6 +40,7 @@ const menuIcon = (paths, strokeWidth) => {
 const PENCIL_PATHS = ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z'];
 const CHECK_PATHS = ['M5 13l4 4L19 7'];
 const CROSS_PATHS = ['M6 6l12 12M18 6L6 18'];
+const PLUS_PATHS = ['M12 5v14', 'M5 12h14'];
 
 // ────────────────────────────────────────────────────────────────
 //  Edit infrastructure (singletons shared by overlay and standalone)
@@ -1214,10 +1215,10 @@ function mountShell(shellEl, options = {}) {
         closeTreeMenu();
       }
     });
-    const first = menu.querySelector('.itree-menurow__pencil, .itree-menu__item');
-    if (first) {
-      first.focus();
-    }
+    // Focus the menu itself, never its first control: programmatic focus on
+    // a pencil painted it brass (:focus-visible) as if it were pre-selected.
+    menu.tabIndex = -1;
+    menu.focus();
   };
 
   // ── Add-relative menu ────────────────────────────────────────────
@@ -1362,6 +1363,40 @@ function mountShell(shellEl, options = {}) {
       return { el: row, collapse };
     };
 
+    // Row for a member the family record lacks (empty HUSB/WIFE slot): same
+    // anatomy as a member row, but the name reads "Añadir" and the button is
+    // a "+" that opens the completing form right away.
+    const buildAddRow = (roleLabel, title, run) => {
+      const row = document.createElement('div');
+      row.className = 'itree-menurow';
+      const main = document.createElement('div');
+      main.className = 'itree-menurow__main';
+      const text = document.createElement('div');
+      text.className = 'itree-menurow__text';
+      const role = document.createElement('span');
+      role.className = 'itree-menurow__role';
+      role.textContent = roleLabel;
+      text.appendChild(role);
+      const name = document.createElement('span');
+      name.className = 'itree-menurow__name itree-menurow__name--missing';
+      name.textContent = t('addMissing');
+      text.appendChild(name);
+      main.appendChild(text);
+      const plus = document.createElement('button');
+      plus.type = 'button';
+      plus.className = 'itree-menurow__pencil';
+      plus.title = title;
+      plus.setAttribute('aria-label', title);
+      plus.appendChild(menuIcon(PLUS_PATHS));
+      plus.addEventListener('click', () => {
+        closeTreeMenu();
+        run();
+      });
+      main.appendChild(plus);
+      row.appendChild(main);
+      return row;
+    };
+
     renderer.onEdgeSelect = (edge, clientX, clientY) => {
       const famId = edge.famId || '';
       if (!famId) {
@@ -1495,11 +1530,20 @@ function mountShell(shellEl, options = {}) {
         collapses.push(rowApi.collapse);
         return { el: rowApi.el };
       });
-      if (ends.some(isPhantom)) {
-        items.push({
-          label: t('completeSpouse'),
-          run: () => operations.completePhantom(real[0], famId),
-        });
+      // Empty HUSB/WIFE slot in the record (phantom drawn or not): list the
+      // missing member as its own row with an inline "+" to add them here.
+      // The role reads "Padre/Madre" (or "Cónyuge") on purpose — which slot
+      // is empty is a record detail; the person to add can be either.
+      if (family && edge.kind !== 'SIBLING' && (!family.husb || !family.wife)) {
+        const anchor = family.husb || family.wife;
+        if (anchor) {
+          const filiation = edge.kind !== 'SPOUSE';
+          const roleLabel = t(filiation ? 'roleParentEither' : 'roleSpouse');
+          const title = filiation ? t('addParentEither') : t('completeSpouse');
+          items.push({
+            el: buildAddRow(roleLabel, title, () => operations.completePhantom(anchor, famId)),
+          });
+        }
       }
       if (edge.kind === 'SPOUSE' && childless && real.length === ends.length) {
         // A childless union can be deleted whole; with children you pick

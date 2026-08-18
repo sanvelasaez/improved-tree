@@ -353,18 +353,22 @@ export default class TreeRenderer {
       const upEnd = aEnd(up, 1);
       const loEnd = aEnd(lo, -1);
       const segs = [`M ${upEnd.a.x} ${upEnd.a.y}`];
+      const hSegs = [];
       if (upEnd.side) {
         segs.push(`L ${midX} ${upEnd.a.y}`);
+        hSegs.push(this.hSeg(upEnd.a.y, upEnd.a.x, midX));
       }
       segs.push(`L ${midX} ${loEnd.a.y}`);
       if (loEnd.side) {
         segs.push(`L ${loEnd.a.x} ${loEnd.a.y}`);
+        hSegs.push(this.hSeg(loEnd.a.y, midX, loEnd.a.x));
       }
       return {
         d: segs.join(' '),
         crossRow: true,
         blocked: false,
         junction: { x: midX, y: loEnd.a.y },
+        hSegs,
       };
     }
 
@@ -381,6 +385,7 @@ export default class TreeRenderer {
         crossRow: true,
         blocked: false,
         junction: { x: midX, y: lowA.y },
+        hSegs: [this.hSeg(aL.y, aL.x, midX), this.hSeg(aR.y, midX, aR.x)],
       };
     }
     if (!blocked) {
@@ -389,6 +394,7 @@ export default class TreeRenderer {
         crossRow: false,
         blocked: false,
         junction: { x: (x1 + x2) / 2, y: aL.y },
+        hSegs: [this.hSeg(aL.y, aL.x, aR.x)],
       };
     }
 
@@ -413,7 +419,23 @@ export default class TreeRenderer {
       crossRow: false,
       blocked: true,
       junction: { x: (x1 + x2) / 2, y },
+      // The bridge's corner columns (plus its straight top span): the only
+      // spots a filiation trunk can hang from without cutting through the
+      // cards the bar bridges over.
+      legs: {
+        left: xa, right: xb, stub: gap, y, top,
+      },
+      hSegs: [this.hSeg(y, x1, xa), this.hSeg(y, xb, x2), this.hSeg(top, xa, xb)],
     };
+  }
+
+  /**
+   * Normalised horizontal segment ({ y, x1 ≤ x2 }) of a couple bar — the
+   * pieces trunk routing checks descent columns against.
+   */
+  // eslint-disable-next-line class-methods-use-this
+  hSeg(y, xa, xb) {
+    return { y, x1: Math.min(xa, xb), x2: Math.max(xa, xb) };
   }
 
   /**
@@ -421,53 +443,6 @@ export default class TreeRenderer {
    */
   spouseBarPath(left, right, rects, laneXs) {
     return this.spouseBarPathInfo(left, right, rects, laneXs).d;
-  }
-
-  /**
-   * For every person with children by more than one partner, decide where each
-   * union's filiation trunk starts. The FIRST union keeps the trunk hanging from
-   * the couple bar itself; every extra union drops from the *extra partner's* own
-   * card instead, so several broods never pile up in the same gap.
-   *
-   * @returns {Map<string,string>} family id → xref of the parent to drop from
-   *                               (absent = hang from the couple bar)
-   */
-  // eslint-disable-next-line class-methods-use-this
-  extraSpouseTrunks(families) {
-    const famsOf = new Map();
-    families.forEach((f) => {
-      f.parents.forEach((p) => {
-        if (!famsOf.has(p)) {
-          famsOf.set(p, []);
-        }
-        famsOf.get(p).push(f.id);
-      });
-    });
-
-    const trunkFrom = new Map();
-    families.forEach((f) => {
-      if (f.parents.length < 2) {
-        return;
-      }
-      const [a, b] = f.parents;
-      const na = (famsOf.get(a) || []).length;
-      const nb = (famsOf.get(b) || []).length;
-      // Pivot = the partner shared across unions; the other one is the "extra".
-      let pivot = null;
-      if (na > 1 && na >= nb) {
-        pivot = a;
-      } else if (nb > 1) {
-        pivot = b;
-      }
-      if (!pivot) {
-        return;
-      }
-      if (famsOf.get(pivot)[0] === f.id) {
-        return; // main partner: keep the trunk on the couple bar
-      }
-      trunkFrom.set(f.id, pivot === a ? b : a);
-    });
-    return trunkFrom;
   }
 
   /**
@@ -509,8 +484,6 @@ export default class TreeRenderer {
       ordered.forEach((id, i) => laneY.set(id, key + (i - (n - 1) / 2) * LANE_GAP));
     });
 
-    const trunkFrom = this.extraSpouseTrunks(families);
-
     // Columns already carrying a vertical connector this render — the riser
     // lanes first. Descent trunks may CROSS other lines, but two families
     // must never ride the same column: a trunk whose natural spot clashes
@@ -534,6 +507,12 @@ export default class TreeRenderer {
       return x;
     };
 
+    // Pass 1 — geometry only: every family's couple bar and its horizontal
+    // segments, so the trunk routing below can see every relation line
+    // before choosing where to descend. spouseBarPathInfo also allocates
+    // anchor staggers and bridge lanes, so it runs exactly once per family.
+    const plans = [];
+    const barSegs = [];
     families.forEach((family) => {
       const pc = family.parents
         .filter((id) => nodePositions[id])
@@ -552,39 +531,68 @@ export default class TreeRenderer {
 
       const left = pc[0];
       const right = pc[pc.length - 1];
-      const twoParents = pc.length >= 2;
-      const sameRow = twoParents && left.cy === right.cy;
+
+      // Couple bar — attaches to the SIDES of the partner cards, bridging
+      // over any card that sits between the partners. A cross-row bar rides
+      // the dummy lane the layout reserved for the parent→hub riser:
+      // guaranteed-empty columns, so it stops cutting across cards on
+      // intermediate rows.
+      const routes = this.routeX ? this.routeX.get(family.id) : null;
+      const upperP = pc.reduce((a, b) => (b.cy < a.cy ? b : a));
+      const barLanes = routes && routes.parentPaths ? routes.parentPaths[upperP.id] : null;
+      let barInfo = null;
+      if (pc.length >= 2) {
+        barInfo = this.spouseBarPathInfo(left, right, rects, barLanes);
+        (barInfo.hSegs || []).forEach((s) => barSegs.push(s));
+      }
+      plans.push({
+        family, pc, cc, left, right, barInfo,
+      });
+    });
+
+    // Does a vertical drop at column x, spanning (fromY, toY), cut through
+    // any couple bar? With rounded corners everywhere, a trunk crossing a
+    // bar reads as a junction — descent columns must avoid it.
+    const crossesBar = (x, fromY, toY) => barSegs.some(
+      (s) => s.y > fromY + 1 && s.y < toY - 1 && x > s.x1 + 1 && x < s.x2 - 1,
+    );
+
+    // Pass 2 — trunks and children.
+    plans.forEach(({
+      family, pc, cc, left, right, barInfo,
+    }) => {
       // Lowest parent — the in-generation one for a cross-row union.
       const lower = pc.reduce((a, b) => (b.cy > a.cy ? b : a));
 
       const g = document.createElementNS(this.svgNS, 'g');
       g.setAttribute('class', 'itree-family');
 
-      // Couple bar — attaches to the SIDES of the partner cards, bridging over any
-      // card that sits between the partners. Drawn before the trunk so the couple
-      // bar owns the un-staggered side anchors. A cross-row bar rides the dummy
-      // lane the layout reserved for the parent→hub riser: guaranteed-empty
-      // columns, so it stops cutting across cards on intermediate rows.
-      const routes = this.routeX ? this.routeX.get(family.id) : null;
-      const upperP = pc.reduce((a, b) => (b.cy < a.cy ? b : a));
-      const barLanes = routes && routes.parentPaths ? routes.parentPaths[upperP.id] : null;
+      // Drawn before the trunk so the couple bar owns the un-staggered side
+      // anchors.
       let barG = null;
-      let barInfo = null;
-      if (twoParents) {
-        barInfo = this.spouseBarPathInfo(left, right, rects, barLanes);
+      if (barInfo) {
         barG = this.appendEdge(g, barInfo.d, 'itree-edge--spouse', {
           kind: 'SPOUSE', fam: family.id, from: left.id, to: right.id,
         });
       }
 
-      // Where the filiation trunk starts: hanging off the couple line itself
-      // whenever the bar is a clean segment — its middle for a same-row pair,
-      // the corner where a cross-row bar reaches the lower row — so whose
-      // children these are reads at a glance. Bridged bars (cards in between)
-      // fall back to the extra partner's BOTTOM edge, and single parents drop
+      // Sibling-bus height — needed as the descent span for the crossing
+      // checks; the originY-based fallback for hubless families is applied
+      // after the trunk origin is known.
+      const hub = this.hubPositions ? this.hubPositions.get(family.id) : null;
+      let ly = laneY.get(family.id);
+      if (ly == null && hub) {
+        ly = hub.cy;
+      }
+      const busEst = ly != null ? ly : lower.cy + hh + 52;
+
+      // Where the filiation trunk starts: ALWAYS hanging off the couple line
+      // itself — its middle for a clean same-row pair, the corner where a
+      // cross-row bar reaches the lower row, or a bridge corner / top-span
+      // T-drop when cards sit between the partners — so whose children these
+      // are reads at a glance no matter how many unions a person
+      // accumulates. Only true single parents (no partner card drawn) drop
       // from their own card.
-      const extra = trunkFrom.get(family.id);
-      const extraP = extra ? pc.find((p) => p.id === extra) : null;
       const meanChildX = cc.reduce((s, c) => s + c.cx, 0) / cc.length;
       let ux;
       let originY;
@@ -594,13 +602,48 @@ export default class TreeRenderer {
         // deconflicted so they never ride another family's lane.
         ux = barInfo.crossRow ? barInfo.junction.x : claimColumn(barInfo.junction.x);
         originY = barInfo.junction.y;
-      } else if (extraP) {
-        const at = this.anchorAt(extraP.id, 'B', meanChildX - extraP.cx, extraP.cx, extraP.cy + hh);
-        ux = claimColumn(at.x);
-        originY = at.y;
-      } else if (sameRow) {
-        ux = claimColumn((left.cx + right.cx) / 2);
-        originY = left.cy;
+      } else if (barInfo) {
+        // Bridged bar: the trunk still hangs from the couple line, but the
+        // exact spot is chosen so its descent crosses NOTHING if at all
+        // possible. Candidates, all on the bar itself: the two corner
+        // columns (descending the gutter beside each partner card, plus
+        // their card-edge stubs), and a T-drop from the straight top span
+        // through each gutter between the bridged-over cards. Crossing
+        // another bar disqualifies first, sharing a column second; ties go
+        // to the spot nearest the children.
+        const { legs } = barInfo;
+        const candidates = [
+          { x: legs.left, fromY: legs.y },
+          { x: legs.left - legs.stub, fromY: legs.y },
+          { x: legs.right, fromY: legs.y },
+          { x: legs.right + legs.stub, fromY: legs.y },
+        ];
+        const rowCards = rects
+          .filter((rc) => rc.t < left.cy && rc.b > left.cy
+            && rc.r > legs.left && rc.l < legs.right)
+          .sort((a, b) => a.l - b.l);
+        for (let i = 1; i < rowCards.length; i += 1) {
+          if (rowCards[i].l - rowCards[i - 1].r > 16) {
+            const gx = (rowCards[i - 1].r + rowCards[i].l) / 2;
+            if (gx > legs.left + 8 && gx < legs.right - 8) {
+              candidates.push({ x: gx, fromY: legs.top });
+            }
+          }
+        }
+        const clash = (x) => claimedX.some((c) => Math.abs(c - x) < 12);
+        const score = (cand) => (crossesBar(cand.x, cand.fromY, busEst) ? 2 : 0)
+          + (clash(cand.x) ? 1 : 0);
+        const best = candidates.reduce((a, b) => {
+          const sa = score(a);
+          const sb = score(b);
+          if (sa !== sb) {
+            return sa < sb ? a : b;
+          }
+          return Math.abs(a.x - meanChildX) <= Math.abs(b.x - meanChildX) ? a : b;
+        });
+        ux = best.x;
+        originY = best.fromY;
+        claimedX.push(ux);
       } else {
         const at = this.anchorAt(lower.id, 'B', meanChildX - lower.cx, lower.cx, lower.cy + hh);
         ux = claimColumn(at.x);
@@ -609,10 +652,8 @@ export default class TreeRenderer {
 
       // Filiation — trunk down to a staggered sibling bus, then up into each child's
       // TOP edge, itself staggered by the side the line arrives from.
-      const hub = this.hubPositions ? this.hubPositions.get(family.id) : null;
-      let ly = laneY.get(family.id);
       if (ly == null) {
-        ly = hub ? hub.cy : originY + hh + 40;
+        ly = originY + hh + 40;
       }
       cc.forEach((c) => {
         // A trunk that runs over the child's own card enters straight down

@@ -1777,6 +1777,11 @@ $sex-colors: (
   border-radius: 12px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
 
+  // The container itself takes focus on open (so Escape works) — no ring.
+  &:focus {
+    outline: none;
+  }
+
   &__head {
     padding: 0.35rem 0.6rem 0.45rem;
     font-family: $serif;
@@ -1869,6 +1874,12 @@ $sex-colors: (
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+
+    // "Añadir" placeholder for a missing member (empty HUSB/WIFE slot).
+    &--missing {
+      color: #93a1b0;
+      font-style: italic;
+    }
   }
 
   &__pencil {
