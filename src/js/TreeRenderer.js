@@ -11,6 +11,10 @@ import t from './i18n';
 const GRAPH_CACHE = new Map();
 const GRAPH_CACHE_MAX = 24;
 
+// Shared zoom clamp for wheel, buttons and the two-finger pinch.
+const MIN_SCALE = 0.35;
+const MAX_SCALE = 3;
+
 function cacheGraph(key, graph) {
   GRAPH_CACHE.set(key, graph);
   if (GRAPH_CACHE.size > GRAPH_CACHE_MAX) {
@@ -2031,13 +2035,30 @@ export default class TreeRenderer {
    * Setup event handlers
    */
   setupEventHandlers() {
-    // Zoom with mouse wheel
+    // The CSS transform scales the SVG around the centre of its layout box
+    // (its parent's rect, untouched by the transform itself): every anchored
+    // zoom needs that centre to keep the content under the cursor/fingers.
+    const stageCenter = () => {
+      const host = this.svg.parentElement || this.svg;
+      const r = host.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+
+    // Re-scale so the content point under the screen point (px, py) stays put.
+    const zoomAt = (px, py, nextScale) => {
+      const c = stageCenter();
+      const s0 = this.scale;
+      const s1 = Math.max(MIN_SCALE, Math.min(this.maxZoom(), nextScale));
+      this.panX = (px - c.x) - (s1 / s0) * (px - c.x - this.panX);
+      this.panY = (py - c.y) - (s1 / s0) * (py - c.y - this.panY);
+      this.scale = s1;
+      this.updateTransform();
+    };
+
+    // Zoom with mouse wheel, anchored at the cursor.
     this.svg.addEventListener('wheel', (e) => {
       e.preventDefault();
-      const delta = e.deltaY > 0 ? 0.9 : 1.1;
-      this.scale *= delta;
-      this.scale = Math.max(0.5, Math.min(3, this.scale));
-      this.updateTransform();
+      zoomAt(e.clientX, e.clientY, this.scale * (e.deltaY > 0 ? 0.9 : 1.1));
     });
 
     // Pan by dragging. We capture the pointer for smooth panning, which means
@@ -2045,25 +2066,71 @@ export default class TreeRenderer {
     // element) and never reaches the node <g>. So we detect a tap ourselves —
     // pointer down + up with negligible movement — and hit-test the node under
     // the cursor to trigger selection.
+    // A second touch point switches to pinch-zoom (anchored at the fingers'
+    // midpoint); lifting back to one finger re-bases the drag with no jump.
     let dragging = false;
     let moved = false;
     let startX = 0;
     let startY = 0;
     let originPanX = 0;
     let originPanY = 0;
+    const pointers = new Map();
+    let pinch = null;
 
-    this.svg.addEventListener('pointerdown', (e) => {
-      dragging = true;
-      moved = false;
-      startX = e.clientX;
-      startY = e.clientY;
+    const beginDrag = (x, y) => {
+      startX = x;
+      startY = y;
       originPanX = this.panX;
       originPanY = this.panY;
-      this.svg.setPointerCapture(e.pointerId);
+    };
+
+    this.svg.addEventListener('pointerdown', (e) => {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try {
+        this.svg.setPointerCapture(e.pointerId);
+      } catch (err) {
+        // InvalidPointerId (already-lifted or synthetic pointer): pan still
+        // works, only capture-outside-the-svg is lost.
+      }
       this.svg.classList.add('itree-dragging');
+
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        pinch = {
+          dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+          scale: this.scale,
+          midX: (a.x + b.x) / 2,
+          midY: (a.y + b.y) / 2,
+        };
+        dragging = false;
+        moved = true; // a pinch is never a tap
+        return;
+      }
+      if (pointers.size > 2) return; // ignore extra fingers
+
+      dragging = true;
+      moved = false;
+      beginDrag(e.clientX, e.clientY);
     });
 
     this.svg.addEventListener('pointermove', (e) => {
+      if (pointers.has(e.pointerId)) {
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      if (pinch && pointers.size >= 2) {
+        const [a, b] = [...pointers.values()];
+        const midX = (a.x + b.x) / 2;
+        const midY = (a.y + b.y) / 2;
+        // Two-finger pan first (midpoint drift), then scale about the midpoint.
+        this.panX += midX - pinch.midX;
+        this.panY += midY - pinch.midY;
+        pinch.midX = midX;
+        pinch.midY = midY;
+        zoomAt(midX, midY, pinch.scale * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.dist));
+        return;
+      }
+
       if (!dragging) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
@@ -2076,12 +2143,30 @@ export default class TreeRenderer {
     });
 
     const endPointer = (e) => {
+      if (e && pointers.has(e.pointerId)) {
+        pointers.delete(e.pointerId);
+        if (this.svg.hasPointerCapture && this.svg.hasPointerCapture(e.pointerId)) {
+          this.svg.releasePointerCapture(e.pointerId);
+        }
+      }
+
+      if (pinch) {
+        if (pointers.size < 2) {
+          pinch = null;
+          if (pointers.size === 1) {
+            const rest = [...pointers.values()][0];
+            dragging = true;
+            beginDrag(rest.x, rest.y);
+          } else {
+            this.svg.classList.remove('itree-dragging');
+          }
+        }
+        return;
+      }
+
       if (!dragging) return;
       dragging = false;
       this.svg.classList.remove('itree-dragging');
-      if (e && this.svg.hasPointerCapture && this.svg.hasPointerCapture(e.pointerId)) {
-        this.svg.releasePointerCapture(e.pointerId);
-      }
       if (!moved && e) {
         this.handleTap(e.clientX, e.clientY);
       }
@@ -2190,12 +2275,62 @@ export default class TreeRenderer {
   }
 
   /**
+   * Upper zoom bound. The fixed cap works on large stages, but on a phone a
+   * big tree's "meet" fit is so small that 3× still leaves cards unreadable:
+   * allow zooming until a card spans ~300 screen px, whichever is larger.
+   */
+  maxZoom() {
+    const g = this.viewGeometry();
+    if (!g) {
+      return MAX_SCALE;
+    }
+    return Math.max(MAX_SCALE, 300 / (this.config.cardW * g.s0));
+  }
+
+  /**
+   * Compact stages (config.isCompact): when the whole-tree fit renders cards
+   * below legibility, raise the zoom so a card spans a readable share of the
+   * screen. A no-op on large stages or already-readable fits — callers then
+   * keep the plain fit view.
+   */
+  ensureReadableZoom() {
+    const compact = typeof this.config.isCompact === 'function' && this.config.isCompact();
+    if (!compact) {
+      return;
+    }
+    const g = this.viewGeometry();
+    if (!g) {
+      return;
+    }
+    const cardPx = this.config.cardW * g.s0 * this.scale;
+    if (cardPx >= 90) {
+      return;
+    }
+    const target = Math.min(Math.max(g.sw * 0.36, 120), 170);
+    this.scale = Math.min(target / (this.config.cardW * g.s0), this.maxZoom());
+    this.updateTransform();
+  }
+
+  /**
    * Center on root
    */
   centerOnRoot() {
     this.scale = 1;
     this.panX = 0;
     this.panY = 0;
+    // On compact stages re-focus legibly over the root instead of the
+    // unreadable whole-tree fit (print is unaffected: its CSS forces
+    // transform: none and frames by viewBox).
+    this.ensureReadableZoom();
+    if (this.scale !== 1) {
+      const rootId = this.currentGraph ? this.currentGraph.root : null;
+      const pos = rootId && this.lastPositions ? this.lastPositions[rootId] : null;
+      if (pos) {
+        const half = this.config.nodeSize / 2;
+        this.centerOnContent(pos.x + half, pos.y + half);
+        return;
+      }
+    }
     this.updateTransform();
   }
 
@@ -2217,7 +2352,7 @@ export default class TreeRenderer {
    * Step the zoom in, clamped to the same range as wheel zoom.
    */
   zoomIn() {
-    this.scale = Math.min(3, this.scale * 1.2);
+    this.scale = Math.min(this.maxZoom(), this.scale * 1.2);
     this.updateTransform();
   }
 
@@ -2225,7 +2360,7 @@ export default class TreeRenderer {
    * Step the zoom out, clamped to the same range as wheel zoom.
    */
   zoomOut() {
-    this.scale = Math.max(0.5, this.scale / 1.2);
+    this.scale = Math.max(MIN_SCALE, this.scale / 1.2);
     this.updateTransform();
   }
 

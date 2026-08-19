@@ -543,6 +543,7 @@ function mountShell(shellEl, options = {}) {
   const panelBody = shellEl.querySelector('[data-itree-panel-body]');
   const panelCollapseBtn = shellEl.querySelector('[data-itree-panel-collapse]');
   const panelOpenBtn = shellEl.querySelector('[data-itree-panel-open]');
+  const panelGrip = shellEl.querySelector('[data-itree-panel-grip]');
 
   const lightbox = shellEl.querySelector('[data-itree-lightbox]');
   const lightboxImg = shellEl.querySelector('[data-itree-lightbox-img]');
@@ -570,7 +571,20 @@ function mountShell(shellEl, options = {}) {
   // explicitly collapsed the panel (we then stop auto-opening it), and the
   // in-flight detail request so a new selection can abort the previous one.
   let currentXref = rootXref;
-  let panelUserCollapsed = false;
+  // On phones the panel is a bottom sheet covering the tree: start collapsed
+  // there and let the "Details" pill open it on demand. Entering the mobile
+  // layout later (rotate, resize, responsive devtools) closes it too —
+  // otherwise the open side drawer morphs into a sheet covering the tree.
+  const mobileMq = window.matchMedia ? window.matchMedia('(max-width: 720px)') : null;
+  let panelUserCollapsed = !!(mobileMq && mobileMq.matches);
+  if (mobileMq && mobileMq.addEventListener) {
+    mobileMq.addEventListener('change', (e) => {
+      if (e.matches) {
+        panelUserCollapsed = true;
+        shellEl.classList.remove('itree-fs--panel-open');
+      }
+    });
+  }
   let detailController = null;
   // Media of the current individual, feeding the lightbox viewer.
   let currentMedia = [];
@@ -697,6 +711,9 @@ function mountShell(shellEl, options = {}) {
   let suppressHistory = false;
 
   const renderer = new TreeRenderer(svg, {
+    // Live check, not a snapshot: rotating the phone or resizing into/out of
+    // the mobile layout changes the answer.
+    isCompact: () => !!(mobileMq && mobileMq.matches),
     // A failed interactive load must be visible: one persistent error toast
     // (stable id: repeats replace it instead of stacking).
     onLoadError: () => {
@@ -1788,6 +1805,30 @@ function mountShell(shellEl, options = {}) {
     });
   }
 
+  // Mobile bottom-sheet grip: a tap or a downward drag past a small threshold
+  // closes the sheet (an upward drag is ignored — the sheet has one height).
+  if (panelGrip) {
+    let gripStartY = null;
+    panelGrip.addEventListener('pointerdown', (e) => {
+      gripStartY = e.clientY;
+      panelGrip.setPointerCapture(e.pointerId);
+    });
+    panelGrip.addEventListener('pointerup', (e) => {
+      if (gripStartY === null) {
+        return;
+      }
+      const dy = e.clientY - gripStartY;
+      gripStartY = null;
+      if (dy > 40 || Math.abs(dy) < 6) {
+        panelUserCollapsed = true;
+        closePanel();
+      }
+    });
+    panelGrip.addEventListener('pointercancel', () => {
+      gripStartY = null;
+    });
+  }
+
   // ── Media lightbox ───────────────────────────────────────────────
   // A viewer over `currentMedia`; opened from the panel avatar or gallery.
   let lightboxIndex = 0;
@@ -2045,6 +2086,10 @@ function mountShell(shellEl, options = {}) {
   // Once the graph is up, select the root: highlights it, loads its detail and
   // opens the panel (currentXref already equals rootXref, so no graph reload).
   ready.then(() => {
+    // Compact stages: lift the zoom to a legible card size BEFORE the root
+    // selection centers on it — the first view is the root's neighbourhood,
+    // not the whole tree shrunk to confetti.
+    renderer.ensureReadableZoom();
     selectIndividual(rootXref, '');
     prefetchVisible();
   });

@@ -226,6 +226,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   flex-direction: column;
   font-family: $sans;
   color: #eef2f6;
+  -webkit-tap-highlight-color: transparent;
   background:
     radial-gradient(1200px 700px at 78% -10%, rgba(217, 164, 65, 0.10), transparent 60%),
     radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.05) 1px, transparent 0) 0 0 / 26px 26px,
@@ -546,6 +547,11 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     }
   }
 
+  // Legend copy inside the options sheet — mobile only (see the mobile layer).
+  &__legend-inline {
+    display: none;
+  }
+
   &__navbtn {
     display: grid;
     place-items: center;
@@ -839,6 +845,32 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 
   .itree-fs--panel-open & {
     transform: translateX(0);
+  }
+
+  // Bottom-sheet drag handle — hidden on desktop, shown by the mobile layer.
+  &__grip {
+    display: none;
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 120px;
+    height: 26px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    cursor: grab;
+    touch-action: none;
+
+    &::before {
+      content: '';
+      display: block;
+      width: 44px;
+      height: 4px;
+      margin: 10px auto 0;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.28);
+    }
   }
 
   &__collapse {
@@ -2210,9 +2242,15 @@ $sex-colors: (
   }
 }
 
+// Narrow screens: keep the minimap — with the stage zoomed to a legible card
+// size it is the only whole-tree overview — just shrink it out of the way.
 @media (max-width: 860px) {
   .itree-minimap {
-    display: none;
+    top: 10px;
+    right: 10px;
+    width: 140px;
+    height: 96px;
+    opacity: 0.92;
   }
 }
 
@@ -3108,6 +3146,319 @@ button.itree-edit {
 .itree-fact.is-editing {
   display: block;
   padding-right: 0;
+}
+
+// ════════════════════════════════════════════════════════════════
+//  Mobile layer (≤720px) — one-row bar, bottom-sheet panel, touch sizes
+// ════════════════════════════════════════════════════════════════
+// Touch devices have no hover: reveal the inline edit pencils permanently.
+@media (hover: none) {
+  .itree-edit {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 720px) {
+  // ── Top bar: a single compact row ──────────────────────────────
+  .itree-fs__bar {
+    flex-wrap: nowrap;
+    gap: 0.45rem;
+    padding: 0.5rem 0.6rem;
+    padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
+  }
+
+  .itree-fs__brand {
+    gap: 0;
+    margin-right: 0;
+  }
+
+  .itree-fs__close {
+    width: 38px;
+    height: 38px;
+  }
+
+  // The helm joins the normal flow and flexes; the name ellipsises.
+  .itree-fs__helm {
+    position: static;
+    transform: none;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+    gap: 0.3rem;
+
+    .itree-fs__navbtn {
+      width: 36px;
+      height: 36px;
+    }
+
+    .itree-fs__root {
+      flex: 1 1 auto;
+      width: auto;
+      min-width: 0;
+      font-size: 0.98rem;
+    }
+  }
+
+  // Refresh and the legend "i" leave the bar; the legend re-appears inside
+  // the options sheet (see &__legend-inline below).
+  .itree-fs [data-itree-refresh],
+  .itree-fs__legend {
+    display: none;
+  }
+
+  // ── Search: a round icon that expands over the whole bar ───────
+  .itree-fs__search {
+    flex: 0 0 38px;
+    width: 38px;
+    height: 38px;
+
+    .itree-fs__search-icon {
+      left: 50%;
+      margin-left: -8px;
+    }
+
+    .itree-fs__search-input {
+      height: 38px;
+      padding: 0;
+      font-size: 16px; // 16px: iOS stops auto-zooming the page on focus
+      color: transparent;
+
+      &::placeholder {
+        color: transparent;
+      }
+    }
+
+    // Expanded while focused or while results are up (so tapping a result
+    // does not collapse the overlay before its click lands). Opaque and
+    // covering the whole bar row: nothing beneath may shine through.
+    &:focus-within,
+    &:has(.itree-fs__search-results:not([hidden])) {
+      position: absolute;
+      inset: 0;
+      z-index: 31;
+      flex: none;
+      width: auto;
+      height: auto;
+      padding: 6px 8px;
+      padding-top: calc(6px + env(safe-area-inset-top, 0px));
+      background: #10151c;
+
+      .itree-fs__search-icon {
+        left: calc(8px + 0.6rem);
+        margin-left: 0;
+      }
+
+      .itree-fs__search-input {
+        height: 42px;
+        padding: 0.45rem 0.7rem 0.45rem 2rem;
+        color: #eef2f6;
+        background: rgba(255, 255, 255, 0.06);
+
+        &::placeholder {
+          color: #7d8a98;
+        }
+      }
+    }
+  }
+
+  .itree-fs__search-results {
+    max-height: min(320px, 55dvh);
+  }
+
+  // ── Options popover → full-width sheet under the bar ───────────
+  // Static wrapper: the popover then anchors to the bar itself.
+  .itree-fs__options {
+    position: static;
+  }
+
+  .itree-fs__controls {
+    top: calc(100% + 8px);
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 140px);
+    overflow-y: auto;
+    gap: 1rem;
+  }
+
+  .itree-fs select {
+    padding: 0.55rem 0.6rem;
+    font-size: 16px;
+  }
+
+  .itree-fs input[type='checkbox'] {
+    width: 20px;
+    height: 20px;
+  }
+
+  .itree-fs__check {
+    gap: 0.55rem;
+    font-size: 0.9rem;
+  }
+
+  .itree-fs__btn {
+    padding: 0.6rem 1.1rem;
+  }
+
+  .itree-fs__legend-inline {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding-top: 0.9rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 0.8rem;
+    color: #c4cdda;
+  }
+
+  // ── Details panel → bottom sheet ───────────────────────────────
+  .itree-panel {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: none;
+    height: min(62dvh, 540px);
+    border-right: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.45);
+    transform: translateY(100%);
+  }
+
+  .itree-fs--panel-open .itree-panel {
+    transform: none;
+  }
+
+  .itree-panel__grip {
+    display: block;
+  }
+
+  .itree-panel__body {
+    padding-top: 1.5rem; // clear the grip
+    padding-bottom: calc(1.4rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  // Collapse chevron now points down (the sheet slides that way).
+  .itree-panel__collapse svg {
+    transform: rotate(-90deg);
+  }
+
+  // Reopen control becomes a labelled pill at the bottom-left corner,
+  // mirroring the zoom cluster on the right.
+  .itree-panel__open {
+    top: auto;
+    left: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    width: auto;
+    height: 42px;
+    padding: 0 0.95rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    border-radius: 999px;
+
+    svg {
+      transform: rotate(-90deg);
+    }
+
+    &::after {
+      content: attr(aria-label);
+    }
+  }
+
+  .itree-fs--panel-open .itree-panel__open {
+    display: none;
+  }
+
+  // ── Stage furniture ────────────────────────────────────────────
+  .itree-fs__zoom {
+    right: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    gap: 0.35rem;
+
+    button {
+      width: 42px;
+      height: 42px;
+    }
+
+    // The element-fullscreen API is unavailable on iOS Safari; the pill and
+    // the zoom row also need the room.
+    [data-itree-fullscreen] {
+      display: none;
+    }
+  }
+
+  .itree-fs__toast {
+    width: max-content;
+    max-width: 92vw;
+    text-align: center;
+  }
+
+  // ── Lightbox: nav buttons drop to the bottom corners ───────────
+  .itree-lightbox {
+    padding: 3.5rem 0.75rem 4.5rem;
+  }
+
+  .itree-lightbox__nav {
+    top: auto;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    transform: none;
+    width: 44px;
+    height: 44px;
+
+    &--prev {
+      left: 14px;
+    }
+
+    &--next {
+      right: 14px;
+    }
+  }
+}
+
+// ── Edit dialogs become bottom sheets on phones ───────────────────
+@media (max-width: 560px) {
+  .itree-form-popup {
+    align-items: flex-end;
+    padding: 0;
+
+    &__dialog {
+      width: 100%;
+      max-height: calc(100dvh - 24px);
+      border-left: 0;
+      border-right: 0;
+      border-bottom: 0;
+      border-radius: 16px 16px 0 0;
+    }
+
+    &__dialog--wide {
+      width: 100%;
+      height: auto;
+      max-height: calc(100dvh - 24px);
+    }
+
+    &__body {
+      padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    }
+  }
+
+  .itree-form__input,
+  .itree-inline .itree-form__input {
+    font-size: 16px; // iOS: no auto-zoom on focus
+  }
+
+  .itree-form__row {
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .itree-form__btn {
+    padding: 0.55rem 1.1rem;
+  }
 }
 
 // Print — drop the chrome, show the tree

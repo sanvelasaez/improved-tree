@@ -42,6 +42,7 @@ Gotchas al verificar visualmente:
 3. El tab es **AJAX**: el SVG se rellena al activarse el tab; espera ~1–2 s tras la recarga antes de capturar.
 4. El asset se cachea por `hash=filemtime`; el build actualiza el mtime, así que una recarga real trae el bundle nuevo.
 5. **Capturas** → guardarlas en `.playwright-mcp/` (pasar `filename: ".playwright-mcp/nombre.png"`). Está en `.gitignore`.
+6. **`browser_resize` clava un viewport emulado que persiste tras recargas**: la ventana del navegador de pruebas queda "cortada" (la página ocupa una esquina y el resto se ve blanco). No es bug del shell ni caché — Ctrl+F5 no lo quita, y `Emulation.clearDeviceMetricsOverride` vía CDP tampoco (Playwright re-impone su override). **Al terminar cualquier prueba con viewport móvil/no estándar, SIEMPRE restaurar** con `browser_resize` al área de contenido de la ventana real: `window.outerWidth` × (`window.outerHeight` − ~84 de chrome), p. ej. 1920×948 con ventana maximizada a 1080p.
 
 ## Regla: compatible con cualquier tema
 
