@@ -3312,6 +3312,8 @@ button.itree-edit {
   }
 
   // ── Details panel → bottom sheet ───────────────────────────────
+  // Height is user-adjustable: dragging the grip sets --itree-sheet-h (px);
+  // until then a compact peek keeps the tree as the protagonist.
   .itree-panel {
     top: auto;
     bottom: 0;
@@ -3319,20 +3321,41 @@ button.itree-edit {
     right: 0;
     width: 100%;
     max-width: none;
-    height: min(62dvh, 540px);
+    height: min(var(--itree-sheet-h, 38dvh), 86dvh);
     border-right: 0;
     border-top: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 18px 18px 0 0;
     box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.45);
     transform: translateY(100%);
+    transition: transform 0.22s ease, height 0.18s ease;
+
+    // Live resize follows the finger 1:1 — no easing lag.
+    &.is-resizing {
+      transition: none;
+    }
+
+    // Dragged below the close threshold: the grip line warns in brass.
+    &.is-closing-hint .itree-panel__grip::before {
+      background: $brass;
+    }
   }
 
   .itree-fs--panel-open .itree-panel {
     transform: none;
   }
 
+  // Full-width drag strip along the sheet's top edge (easy to grab); the
+  // collapse chevron stacks above it so its corner taps still win.
   .itree-panel__grip {
     display: block;
+    left: 0;
+    width: 100%;
+    height: 30px;
+    transform: none;
+  }
+
+  .itree-panel__collapse {
+    z-index: 2;
   }
 
   .itree-panel__body {

@@ -1005,7 +1005,15 @@ function mountShell(shellEl, options = {}) {
     }
   };
 
-  renderer.onSelect = (node) => selectIndividual(node.id, node.label);
+  // Tapping the already-selected person means "tell me more": reopen the
+  // details panel even if the user had collapsed it. It then stays open
+  // across further selections until the user closes it again.
+  renderer.onSelect = (node) => {
+    if (node.id === currentXref) {
+      panelUserCollapsed = false;
+    }
+    selectIndividual(node.id, node.label);
+  };
 
   // ── Refresh after edits ──────────────────────────────────────────
   // On every accepted/pending operation: drop both caches, re-fetch the root
@@ -1805,27 +1813,104 @@ function mountShell(shellEl, options = {}) {
     });
   }
 
-  // Mobile bottom-sheet grip: a tap or a downward drag past a small threshold
-  // closes the sheet (an upward drag is ignored — the sheet has one height).
-  if (panelGrip) {
-    let gripStartY = null;
+  // Mobile bottom-sheet grip: dragging resizes the sheet live (it follows the
+  // finger); releasing below the close threshold closes it — the grip line
+  // turns brass as a warning while inside that zone. A plain tap toggles
+  // between the compact peek and the expanded height.
+  if (panelGrip && panel) {
+    const SHEET_CLOSE_H = 150; // minimum sheet height; released below the snap band → close
+    // Snap tolerance (px): releasing within this distance of SHEET_CLOSE_H —
+    // above OR below — settles the sheet exactly at the minimum height, so
+    // nobody has to hunt for it by hand. Tune this value freely.
+    const SHEET_SNAP_PX = 5;
+    const sheetMax = () => Math.round(window.innerHeight * 0.86);
+    const sheetDefault = () => Math.round(window.innerHeight * 0.38);
+    let sheetLastH = 0; // last height the user settled on (0 = CSS default)
+    let drag = null;
+
+    const setSheetH = (h) => panel.style.setProperty('--itree-sheet-h', `${h}px`);
+    const endResizing = () => {
+      panel.classList.remove('is-resizing');
+      panel.classList.remove('is-closing-hint');
+    };
+
     panelGrip.addEventListener('pointerdown', (e) => {
-      gripStartY = e.clientY;
-      panelGrip.setPointerCapture(e.pointerId);
+      drag = {
+        startY: e.clientY,
+        startH: panel.getBoundingClientRect().height,
+        moved: false,
+      };
+      panel.classList.add('is-resizing');
+      try {
+        panelGrip.setPointerCapture(e.pointerId);
+      } catch (err) {
+        // Stale/synthetic pointer: dragging still works while over the grip.
+      }
     });
-    panelGrip.addEventListener('pointerup', (e) => {
-      if (gripStartY === null) {
+
+    panelGrip.addEventListener('pointermove', (e) => {
+      if (!drag) {
         return;
       }
-      const dy = e.clientY - gripStartY;
-      gripStartY = null;
-      if (dy > 40 || Math.abs(dy) < 6) {
+      const dy = drag.startY - e.clientY; // finger up = sheet grows
+      if (Math.abs(dy) > 4) {
+        drag.moved = true;
+      }
+      const h = Math.max(80, Math.min(sheetMax(), drag.startH + dy));
+      drag.lastH = h; // decision source on release: rendering may lag a frame
+      setSheetH(h);
+      // Brass only where releasing really closes — inside the snap band the
+      // sheet settles at the minimum instead, so no warning there.
+      panel.classList.toggle('is-closing-hint', h < SHEET_CLOSE_H - SHEET_SNAP_PX);
+    });
+
+    panelGrip.addEventListener('pointerup', () => {
+      if (!drag) {
+        return;
+      }
+      const { startH, moved, lastH } = drag;
+      drag = null;
+      endResizing();
+
+      // The brass hint promises "release to close": honour it FIRST, even when
+      // the movement was too small to count as a drag. From a near-minimum
+      // height a 3px nudge crosses the threshold — treating that as a tap
+      // would toggle the sheet to full height instead of closing it.
+      const h = lastH || startH;
+      if (h < SHEET_CLOSE_H - SHEET_SNAP_PX) {
         panelUserCollapsed = true;
         closePanel();
+        // Next open lands on the last comfortable height, not this sliver.
+        setSheetH(sheetLastH || sheetDefault());
+        return;
       }
+
+      // Released near the minimum (± the snap band): settle exactly on it —
+      // the 0.18s height transition makes the magnet visible.
+      if (moved && h <= SHEET_CLOSE_H + SHEET_SNAP_PX) {
+        sheetLastH = SHEET_CLOSE_H;
+        setSheetH(SHEET_CLOSE_H);
+        return;
+      }
+
+      if (!moved) {
+        // Tap: toggle compact peek ↔ expanded.
+        const next = startH < (sheetDefault() + sheetMax()) / 2 ? sheetMax() : sheetDefault();
+        sheetLastH = next;
+        setSheetH(next);
+        return;
+      }
+
+      sheetLastH = h;
     });
+
     panelGrip.addEventListener('pointercancel', () => {
-      gripStartY = null;
+      if (!drag) {
+        return;
+      }
+      setSheetH(drag.startH); // cancelled mid-drag: restore the height
+      drag = null;
+      endResizing();
     });
   }
 
