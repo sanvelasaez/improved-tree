@@ -22,6 +22,30 @@ function cacheGraph(key, graph) {
   }
 }
 
+// Peticiones de grafo en vuelo por URL: un doble clic en «Actualizar» o dos
+// llamantes concurrentes comparten la misma promesa en vez de lanzar dos
+// builds completos contra el servidor.
+const GRAPH_INFLIGHT = new Map();
+
+// Tope de espera de todas las peticiones del módulo: sin él, un servidor
+// colgado deja el spinner girando para siempre — indistinguible de «roto».
+const FETCH_TIMEOUT_MS = 20000;
+
+export function fetchWithTimeout(url, ms = FETCH_TIMEOUT_MS) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return fetch(url, { signal: AbortSignal.timeout(ms) });
+  }
+  if (typeof AbortController === 'undefined') {
+    return fetch(url);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  const request = fetch(url, { signal: controller.signal });
+  const clear = () => clearTimeout(timer);
+  request.then(clear, clear);
+  return request;
+}
+
 export default class TreeRenderer {
   constructor(svgElement, options = {}) {
     this.svg = svgElement;
@@ -35,9 +59,14 @@ export default class TreeRenderer {
       // leaves a clear vertical gutter beside it for orthogonal edge routing.
       colStep: options.colStep
         || Math.max(options.siblingSpacing || 180, (options.cardW || 150) + 60),
+      fontScale: options.fontScale || 1,
       ...options,
     };
     this.svgNS = 'http://www.w3.org/2000/svg';
+    // Bases para la escala de texto (A/A+/A++): setFontScale recalcula alto
+    // de tarjeta y separación de generaciones a partir de estos valores.
+    this.baseCardH = this.config.cardH;
+    this.baseGenSpacing = this.config.genSpacing;
 
     this.scale = 1;
     this.panX = 0;
@@ -62,14 +91,47 @@ export default class TreeRenderer {
     this.lastRoot = null;
     this.loading = svgElement.parentElement?.querySelector('[data-loading]');
     this.truncatedNotice = svgElement.parentElement?.querySelector('[data-truncated]');
+    this.errorBox = null;
 
     const stage = svgElement.parentElement;
     this.minimap = stage ? stage.querySelector('[data-itree-minimap]') : null;
     this.minimapSvg = stage ? stage.querySelector('[data-itree-minimap-svg]') : null;
     this.minimapViewport = null;
 
+    // Re-encuadre al cambiar el tamaño de la ventana o girar el dispositivo:
+    // el zoom elegido para el tamaño anterior deja tarjetas gigantes o
+    // ilegibles. Se salta mientras se escribe (el teclado virtual de Android
+    // dispara resize) y se retira en dispose().
+    this.resizeTimer = null;
+    this.onWindowResize = () => {
+      window.clearTimeout(this.resizeTimer);
+      this.resizeTimer = window.setTimeout(() => {
+        const ae = document.activeElement;
+        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) {
+          return;
+        }
+        this.refit();
+      }, 250);
+    };
+    window.addEventListener('resize', this.onWindowResize);
+
     this.setupEventHandlers();
     this.setupMinimap();
+  }
+
+  /**
+   * Suelta los listeners globales del renderer (el shell lo llama al
+   * desmontarse — sin esto cada apertura del overlay filtraba un renderer
+   * entero retenido por el listener de resize).
+   */
+  dispose() {
+    window.removeEventListener('resize', this.onWindowResize);
+    window.clearTimeout(this.resizeTimer);
+    if (this.stopMomentum) {
+      this.stopMomentum();
+    }
+    this.currentGraph = null;
+    this.lastPositions = null;
   }
 
   /**
@@ -105,6 +167,13 @@ export default class TreeRenderer {
       return Promise.resolve(GRAPH_CACHE.get(cacheKey));
     }
 
+    // Una petición idéntica ya en vuelo se comparte, no se duplica.
+    if (GRAPH_INFLIGHT.has(cacheKey)) {
+      return GRAPH_INFLIGHT.get(cacheKey);
+    }
+
+    this.clearError();
+
     // Only block with the spinner on the very first load. On re-navigation the
     // existing tree stays fully interactive and its cards pulse to signal that
     // fresh data is on the way, until the new graph swaps in.
@@ -114,7 +183,7 @@ export default class TreeRenderer {
       this.showLoading(true);
     }
 
-    return fetch(cacheKey)
+    const request = fetchWithTimeout(cacheKey)
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
@@ -132,12 +201,25 @@ export default class TreeRenderer {
         this.setReloading(false);
         if (this.onLoadError) {
           this.onLoadError(error);
-        } else if (!this.currentGraph) {
-          // No shell to toast through and nothing on screen: say it in place.
-          this.showError(t('graphLoadError'));
+        }
+        if (!this.currentGraph) {
+          // Nada en pantalla: estado de error en el propio escenario, con
+          // botón grande de reintento (el toast solo no da salida).
+          this.showError(t('graphLoadError'), t('retry'), () => {
+            this.fetchGraphData(graphUrl, params).then((graph) => {
+              if (graph) {
+                this.currentGraph = graph;
+                this.renderGraph(graph);
+              }
+            });
+          });
         }
         return null;
       });
+    GRAPH_INFLIGHT.set(cacheKey, request);
+    const release = () => GRAPH_INFLIGHT.delete(cacheKey);
+    request.then(release, release);
+    return request;
   }
 
   /**
@@ -151,10 +233,10 @@ export default class TreeRenderer {
       url.searchParams.set(key, params[key]);
     });
     const cacheKey = url.toString();
-    if (GRAPH_CACHE.has(cacheKey)) {
+    if (GRAPH_CACHE.has(cacheKey) || GRAPH_INFLIGHT.has(cacheKey)) {
       return Promise.resolve();
     }
-    return fetch(cacheKey)
+    return fetchWithTimeout(cacheKey, 15000)
       .then((response) => (response.ok ? response.json() : null))
       .then((graph) => {
         if (graph) {
@@ -168,10 +250,16 @@ export default class TreeRenderer {
    * Render graph to SVG
    */
   renderGraph(graph) {
+    this.clearError();
     if (!graph.nodes || graph.nodes.length === 0) {
       this.showError(t('noGraphData'));
       return;
     }
+
+    // Nombre accesible del gráfico: sin él, un lector de pantalla ni siquiera
+    // anuncia que existe un árbol.
+    this.svg.setAttribute('role', 'group');
+    this.svg.setAttribute('aria-label', `${t('treeSvgLabel')} (${graph.nodes.length})`);
 
     // A different root means any collapse state from the previous tree is stale.
     if (graph.root !== this.lastRoot) {
@@ -214,6 +302,23 @@ export default class TreeRenderer {
     // without offspring stay glued together instead of drifting apart.
     const allFamilies = (graph.families || []).filter((f) => f.parents.length);
     const families = allFamilies.filter((f) => f.children.length);
+
+    // ¿Cuántas familias comparte cada progenitor y en qué orden? El nivel de
+    // la barra de cada pareja (recta, apilada de abajo arriba) y el origen de
+    // su descendencia salen de aquí. Cuenta TODAS las uniones, con o sin
+    // hijos, en el orden cronológico que entrega el backend.
+    this.parentUse = new Map();
+    this.famRank = new Map();
+    allFamilies.forEach((f) => {
+      f.parents.forEach((pid) => {
+        const n = this.parentUse.get(pid) || 0;
+        this.parentUse.set(pid, n + 1);
+        if (!this.famRank.has(f.id)) {
+          this.famRank.set(f.id, new Map());
+        }
+        this.famRank.get(f.id).set(pid, n);
+      });
+    });
 
     // Calculate positions: layered (Sugiyama-style) layout over the general
     // genealogical DAG — orders each layer to minimise crossings, then solves X.
@@ -333,19 +438,13 @@ export default class TreeRenderer {
    * dummy columns the layout reserved for the parent→hub riser) when given,
    * so it descends through guaranteed-empty space instead of the midpoint.
    */
-  spouseBarPathInfo(left, right, rects, laneXs) {
+  spouseBarPathInfo(left, right, rects, laneXs, level = 0) {
     const { cardW, cardH } = this.config;
     const hw = cardW / 2;
     const hh = cardH / 2;
     const x1 = left.cx + hw;
     const x2 = right.cx - hw;
     const crossRow = left.cy !== right.cy;
-
-    // Only cards strictly between the two inner edges count: the partners' own
-    // rectangles touch x1/x2 without crossing them.
-    const blocked = !crossRow && (rects || []).some(
-      (rc) => rc.t < left.cy && rc.b > left.cy && rc.r > x1 + 1 && rc.l < x2 - 1,
-    );
 
     // Cross-row: the bar rides the reserved riser lane (midpoint as fallback)
     // and each end leaves its card by the side FACING that column — or by its
@@ -387,61 +486,41 @@ export default class TreeRenderer {
       };
     }
 
-    // Same-row: level side anchors (lifted when bridging over cards).
-    const dirSide = blocked ? -1 : 0;
-    const aL = this.anchorAt(left.id, 'R', dirSide, x1, left.cy);
-    const aR = this.anchorAt(right.id, 'L', dirSide, x2, right.cy);
-
-    if (aL.y !== aR.y) {
-      const midX = (x1 + x2) / 2;
-      const lowA = aL.y >= aR.y ? aL : aR;
-      return {
-        d: `M ${aL.x} ${aL.y} L ${midX} ${aL.y} L ${midX} ${aR.y} L ${aR.x} ${aR.y}`,
-        crossRow: true,
-        blocked: false,
-        junction: { x: midX, y: lowA.y },
-        hSegs: [this.hSeg(aL.y, aL.x, midX), this.hSeg(aR.y, midX, aR.x)],
-      };
-    }
-    if (!blocked) {
-      return {
-        d: `M ${aL.x} ${aL.y} L ${aR.x} ${aR.y}`,
-        crossRow: false,
-        blocked: false,
-        junction: { x: (x1 + x2) / 2, y: aL.y },
-        hSegs: [this.hSeg(aL.y, aL.x, aR.x)],
-      };
-    }
-
-    if (!this.bridgeLanes) {
-      this.bridgeLanes = new Map();
-    }
-    const key = Math.round(left.cy);
-    const lane = this.bridgeLanes.get(key) || 0;
-    this.bridgeLanes.set(key, lane + 1);
-
-    const { y } = aL;
-    const gap = 14;
-    const top = left.cy - hh - 16 - lane * 12;
-    const xa = x1 + gap;
-    const xb = x2 - gap;
-    const r = Math.max(2, Math.min(10, gap, (y - top) / 2, Math.abs(xb - xa) / 2));
+    // Misma fila: línea RECTA de lado a lado en su nivel de apilado — la
+    // 1ª unión del pivote (nivel 0) por abajo y las siguientes en paralelo
+    // por encima (orden cronológico de abajo arriba), pasando por detrás de
+    // cualquier tarjeta intermedia. Sin quiebros: los giros quedan para las
+    // líneas que cambian de generación (descendencia y uniones cross-row).
+    const y = left.cy - (level || 0) * 9;
+    const blockedAtY = (rects || []).some(
+      (rc) => rc.t < y && rc.b > y && rc.r > x1 + 1 && rc.l < x2 - 1,
+    );
     return {
-      d: `M ${x1} ${y} L ${xa - r} ${y} Q ${xa} ${y} ${xa} ${y - r}`
-        + ` L ${xa} ${top + r} Q ${xa} ${top} ${xa + r} ${top}`
-        + ` L ${xb - r} ${top} Q ${xb} ${top} ${xb} ${top + r}`
-        + ` L ${xb} ${y - r} Q ${xb} ${y} ${xb + r} ${y} L ${x2} ${y}`,
+      d: `M ${x1} ${y} L ${x2} ${y}`,
       crossRow: false,
-      blocked: true,
+      blocked: blockedAtY,
       junction: { x: (x1 + x2) / 2, y },
-      // The bridge's corner columns (plus its straight top span): the only
-      // spots a filiation trunk can hang from without cutting through the
-      // cards the bar bridges over.
-      legs: {
-        left: xa, right: xb, stub: gap, y, top,
-      },
-      hSegs: [this.hSeg(y, x1, xa), this.hSeg(y, xb, x2), this.hSeg(top, xa, xb)],
+      hSegs: [this.hSeg(y, x1, x2)],
     };
+  }
+
+  /**
+   * Nivel de apilado de la barra de una familia: 0 para la 1ª unión de su
+   * progenitor compartido (la más cercana, por abajo), 1 para la 2ª (encima),
+   * etc. Familias sin progenitor repetido van al nivel 0.
+   */
+  barLevelOf(famId, parentIds) {
+    const ranks = this.famRank ? this.famRank.get(famId) : null;
+    if (!ranks) {
+      return 0;
+    }
+    let level = 0;
+    (parentIds || []).forEach((pid) => {
+      if ((this.parentUse.get(pid) || 0) > 1) {
+        level = Math.max(level, ranks.get(pid) || 0);
+      }
+    });
+    return level;
   }
 
   /**
@@ -456,8 +535,8 @@ export default class TreeRenderer {
   /**
    * String-only convenience over spouseBarPathInfo (drawEdges needs just `d`).
    */
-  spouseBarPath(left, right, rects, laneXs) {
-    return this.spouseBarPathInfo(left, right, rects, laneXs).d;
+  spouseBarPath(left, right, rects, laneXs, level = 0) {
+    return this.spouseBarPathInfo(left, right, rects, laneXs, level).d;
   }
 
   /**
@@ -557,20 +636,14 @@ export default class TreeRenderer {
       const barLanes = routes && routes.parentPaths ? routes.parentPaths[upperP.id] : null;
       let barInfo = null;
       if (pc.length >= 2) {
-        barInfo = this.spouseBarPathInfo(left, right, rects, barLanes);
+        const level = this.barLevelOf(family.id, family.parents);
+        barInfo = this.spouseBarPathInfo(left, right, rects, barLanes, level);
         (barInfo.hSegs || []).forEach((s) => barSegs.push(s));
       }
       plans.push({
         family, pc, cc, left, right, barInfo,
       });
     });
-
-    // Does a vertical drop at column x, spanning (fromY, toY), cut through
-    // any couple bar? With rounded corners everywhere, a trunk crossing a
-    // bar reads as a junction — descent columns must avoid it.
-    const crossesBar = (x, fromY, toY) => barSegs.some(
-      (s) => s.y > fromY + 1 && s.y < toY - 1 && x > s.x1 + 1 && x < s.x2 - 1,
-    );
 
     // Pass 2 — trunks and children.
     plans.forEach(({
@@ -599,8 +672,6 @@ export default class TreeRenderer {
       if (ly == null && hub) {
         ly = hub.cy;
       }
-      const busEst = ly != null ? ly : lower.cy + hh + 52;
-
       // Where the filiation trunk starts: ALWAYS hanging off the couple line
       // itself — its middle for a clean same-row pair, the corner where a
       // cross-row bar reaches the lower row, or a bridge corner / top-span
@@ -609,56 +680,27 @@ export default class TreeRenderer {
       // accumulates. Only true single parents (no partner card drawn) drop
       // from their own card.
       const meanChildX = cc.reduce((s, c) => s + c.cx, 0) / cc.length;
+      // Regla MyHeritage: los hijos de la PRIMERA familia de una persona
+      // cuelgan de la línea de pareja; los de la 2ª en adelante cuelgan
+      // DIRECTAMENTE de la tarjeta del cónyuge, se lea de quién son.
+      const ranks = this.famRank ? this.famRank.get(family.id) : null;
+      const secondary = !!(ranks && pc.some((p) => (ranks.get(p.id) || 0) > 0));
+      const spouse = pc.find((p) => (this.parentUse.get(p.id) || 0) === 1)
+        || pc[pc.length - 1];
       let ux;
       let originY;
-      if (barInfo && !barInfo.blocked) {
+      if (barInfo && (secondary || barInfo.blocked)) {
+        // Descendencia de familia secundaria (o con tarjetas entre medias):
+        // tronco desde el cónyuge no compartido.
+        const at = this.anchorAt(spouse.id, 'B', meanChildX - spouse.cx, spouse.cx, spouse.cy + hh);
+        ux = claimColumn(at.x);
+        originY = at.y;
+      } else if (barInfo && !barInfo.blocked) {
         // A cross-row junction IS its own riser lane (already claimed): the
         // trunk continues that same column on purpose. Same-row bar mids get
         // deconflicted so they never ride another family's lane.
         ux = barInfo.crossRow ? barInfo.junction.x : claimColumn(barInfo.junction.x);
         originY = barInfo.junction.y;
-      } else if (barInfo) {
-        // Bridged bar: the trunk still hangs from the couple line, but the
-        // exact spot is chosen so its descent crosses NOTHING if at all
-        // possible. Candidates, all on the bar itself: the two corner
-        // columns (descending the gutter beside each partner card, plus
-        // their card-edge stubs), and a T-drop from the straight top span
-        // through each gutter between the bridged-over cards. Crossing
-        // another bar disqualifies first, sharing a column second; ties go
-        // to the spot nearest the children.
-        const { legs } = barInfo;
-        const candidates = [
-          { x: legs.left, fromY: legs.y },
-          { x: legs.left - legs.stub, fromY: legs.y },
-          { x: legs.right, fromY: legs.y },
-          { x: legs.right + legs.stub, fromY: legs.y },
-        ];
-        const rowCards = rects
-          .filter((rc) => rc.t < left.cy && rc.b > left.cy
-            && rc.r > legs.left && rc.l < legs.right)
-          .sort((a, b) => a.l - b.l);
-        for (let i = 1; i < rowCards.length; i += 1) {
-          if (rowCards[i].l - rowCards[i - 1].r > 16) {
-            const gx = (rowCards[i - 1].r + rowCards[i].l) / 2;
-            if (gx > legs.left + 8 && gx < legs.right - 8) {
-              candidates.push({ x: gx, fromY: legs.top });
-            }
-          }
-        }
-        const clash = (x) => claimedX.some((c) => Math.abs(c - x) < 12);
-        const score = (cand) => (crossesBar(cand.x, cand.fromY, busEst) ? 2 : 0)
-          + (clash(cand.x) ? 1 : 0);
-        const best = candidates.reduce((a, b) => {
-          const sa = score(a);
-          const sb = score(b);
-          if (sa !== sb) {
-            return sa < sb ? a : b;
-          }
-          return Math.abs(a.x - meanChildX) <= Math.abs(b.x - meanChildX) ? a : b;
-        });
-        ux = best.x;
-        originY = best.fromY;
-        claimedX.push(ux);
       } else {
         const at = this.anchorAt(lower.id, 'B', meanChildX - lower.cx, lower.cx, lower.cy + hh);
         ux = claimColumn(at.x);
@@ -1082,6 +1124,28 @@ export default class TreeRenderer {
       });
     });
 
+    // Orden de pareja: el miembro «de sangre» (con padres visibles, o el
+    // root) va a la IZQUIERDA y sus cónyuges a su derecha en orden
+    // cronológico (el orden de familias que entrega el backend).
+    const famSeq = new Map();
+    const famsOf = new Map();
+    families.forEach((f, i) => {
+      famSeq.set(f.id, i);
+      f.parents.forEach((pid) => {
+        if (!famsOf.has(pid)) {
+          famsOf.set(pid, []);
+        }
+        famsOf.get(pid).push(f.id);
+      });
+    });
+    const bloodSet = new Set(parentFamOf.keys());
+    if (this.lastRoot) {
+      bloodSet.add(this.lastRoot);
+    }
+    const coupleMeta = {
+      byId, bloodSet, famSeq, famsOf,
+    };
+
     // Normalized 0..1 position of every node within its own layer, snapshot
     // before any regrouping: lets orientation compare neighbours that live on
     // layers of different sizes (raw orders are incomparable across layers).
@@ -1167,7 +1231,7 @@ export default class TreeRenderer {
             }
           });
         }
-        blocks.push(this.chainBlock(comp, links, orderOf, pullOf));
+        blocks.push(this.chainBlock(comp, links, orderOf, pullOf, coupleMeta));
       });
 
       // Sort keys: blocks descending from the same family share the mean of
@@ -1212,7 +1276,51 @@ export default class TreeRenderer {
    * flanked convention the junction drawing already assumes.
    */
   // eslint-disable-next-line class-methods-use-this
-  chainBlock(comp, links, orderOf, keyOf) {
+  chainBlock(comp, links, orderOf, keyOf, meta = null) {
+    // Regla «sangre a la izquierda»: si el bloque tiene un único miembro
+    // de sangre (o un pivote claro con varias parejas), él abre el bloque y
+    // sus cónyuges se ordenan a su derecha cronológicamente. Las dummies
+    // (risers) se recolocan junto a su pareja enlazada.
+    if (meta) {
+      const inds = comp.filter((id) => {
+        const nd = meta.byId.get(id);
+        return nd && nd.kind === 'ind';
+      });
+      if (inds.length >= 2) {
+        let pivot = null;
+        const bloods = inds.filter((id) => meta.bloodSet.has(id));
+        if (bloods.length === 1) {
+          [pivot] = bloods;
+        } else if (inds.length > 2) {
+          const degOf = (id) => [...(links.get(id) || [])]
+            .filter((x) => inds.indexOf(x) !== -1).length;
+          const byDeg = [...inds].sort((a, b) => degOf(b) - degOf(a));
+          if (degOf(byDeg[0]) > degOf(byDeg[1])) {
+            [pivot] = byDeg;
+          }
+        }
+        if (pivot) {
+          const famKey = (sp) => {
+            const mine = meta.famsOf.get(pivot) || [];
+            const theirs = meta.famsOf.get(sp) || [];
+            const shared = mine.filter((fid) => theirs.indexOf(fid) !== -1);
+            return shared.length ? meta.famSeq.get(shared[0]) : 9999;
+          };
+          const spouses = inds.filter((id) => id !== pivot)
+            .sort((a, b) => famKey(a) - famKey(b));
+          const out = [pivot, ...spouses];
+          comp.forEach((id) => {
+            if (out.indexOf(id) !== -1) {
+              return;
+            }
+            const partner = [...(links.get(id) || [])].find((x) => out.indexOf(x) !== -1);
+            const at = partner ? out.indexOf(partner) + 1 : out.length;
+            out.splice(at, 0, id);
+          });
+          return out;
+        }
+      }
+    }
     if (comp.length === 2) {
       // Orient the pair toward its outside attachments: the partner whose
       // neighbours (their hubs) sit further right goes on the right.
@@ -1460,7 +1568,10 @@ export default class TreeRenderer {
           lanes = routes && routes.parentPaths ? routes.parentPaths[upperId] : null;
         }
         const cls = edge.kind === 'SPOUSE' ? 'itree-edge--spouse' : 'itree-edge--sibling';
-        this.appendEdge(this.svg, this.spouseBarPath(left, right, rects, lanes), cls, data);
+        const lvl = edge.kind === 'SPOUSE' && edge.famId
+          ? this.barLevelOf(edge.famId, [left.id, right.id])
+          : 0;
+        this.appendEdge(this.svg, this.spouseBarPath(left, right, rects, lanes, lvl), cls, data);
         return;
       }
 
@@ -1500,6 +1611,9 @@ export default class TreeRenderer {
     const path = document.createElementNS(this.svgNS, 'path');
     path.setAttribute('class', `itree-edge ${visClass}`);
     path.setAttribute('d', d);
+    if (data && data.kind === 'CHILD') {
+      path.setAttribute('marker-end', 'url(#itree-arrow)');
+    }
     g.appendChild(path);
     const hit = document.createElementNS(this.svgNS, 'path');
     hit.setAttribute('class', 'itree-edge__hit');
@@ -1601,9 +1715,19 @@ export default class TreeRenderer {
       if (node.pending) classes.push('itree-node--pending');
       g.setAttribute('class', classes.join(' '));
       g.setAttribute('data-xref', node.id);
-      // Full name/lifespan kept as an aria-label (no <title>, which the browser
-      // renders as an intrusive hover tooltip).
-      g.setAttribute('aria-label', node.lifespan ? `${node.label} (${node.lifespan})` : node.label);
+      // role=button + tabindex: sin ellos el aria-label de un <g> se ignora y
+      // la tarjeta no puede recibir foco de teclado (Enter/Espacio selecciona,
+      // ver setupEventHandlers). Estado en el propio label.
+      g.setAttribute('role', 'button');
+      g.setAttribute('tabindex', '0');
+      const ariaBits = [node.lifespan ? `${node.label} (${node.lifespan})` : node.label];
+      if (node.phantom) {
+        ariaBits.push(t('unknown'));
+      }
+      if (node.limited) {
+        ariaBits.push(t('privateInfo'));
+      }
+      g.setAttribute('aria-label', ariaBits.join(' — '));
 
       // Does this card carry an add-relative "+"? (editable, real person.)
       const hasAdd = Boolean(!node.phantom && node.add && this.onAddRelative);
@@ -1634,6 +1758,17 @@ export default class TreeRenderer {
         'Z',
       ].join(' '));
       g.appendChild(accent);
+
+      // Refuerzo no cromático del sexo (daltonismo, WCAG 1.4.1): un ♂/♀
+      // pequeño bajo el cap — el azul/rosa solos se confunden con protanopia.
+      if (node.sex === 'M' || node.sex === 'F') {
+        const sexGlyph = document.createElementNS(this.svgNS, 'text');
+        sexGlyph.setAttribute('class', `itree-sex-glyph itree-sex-glyph--${node.sex}`);
+        sexGlyph.setAttribute('x', String(x + 9));
+        sexGlyph.setAttribute('y', String(y + 20));
+        sexGlyph.textContent = node.sex === 'M' ? '♂' : '♀';
+        g.appendChild(sexGlyph);
+      }
 
       // Portrait slot — a circular photo near the top-centre, overlapping the
       // coloured cap. Shows the photo when present; otherwise a silhouette, plus
@@ -1694,16 +1829,26 @@ export default class TreeRenderer {
       ring.setAttribute('r', String(rPhoto));
       g.appendChild(ring);
 
-      // Camera-to-upload affordance, shown on hover over an editable card.
+      // Camera-to-upload affordance. Antes era un disco INVISIBLE que cubría
+      // todo el retrato y en táctil robaba el toque de selección; ahora es un
+      // botón pequeño en la esquina del retrato (visible siempre en táctil
+      // vía CSS, revelado con hover en escritorio).
       if (!node.phantom && node.canAddMedia && this.onAddMedia) {
         const cam = document.createElementNS(this.svgNS, 'g');
         cam.setAttribute('class', 'itree-card-photo');
         cam.setAttribute('data-photo-xref', node.id);
+        cam.setAttribute('transform', `translate(${rPhoto * 0.85} ${rPhoto * 0.85})`);
+        const camHit = document.createElementNS(this.svgNS, 'circle');
+        camHit.setAttribute('class', 'itree-card-photo__hit');
+        camHit.setAttribute('cx', String(pcx));
+        camHit.setAttribute('cy', String(pcy));
+        camHit.setAttribute('r', '20');
+        cam.appendChild(camHit);
         const camBg = document.createElementNS(this.svgNS, 'circle');
         camBg.setAttribute('class', 'itree-card-photo__bg');
         camBg.setAttribute('cx', String(pcx));
         camBg.setAttribute('cy', String(pcy));
-        camBg.setAttribute('r', String(rPhoto));
+        camBg.setAttribute('r', '13');
         cam.appendChild(camBg);
         const camIco = document.createElementNS(this.svgNS, 'path');
         camIco.setAttribute('class', 'itree-card-photo__icon');
@@ -1713,19 +1858,34 @@ export default class TreeRenderer {
           `M ${pcx} ${pcy + 1.5} m -3 0 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0 z`,
         ].join(' '));
         cam.appendChild(camIco);
-        cam.appendChild(this.makeTitle('Añadir imagen'));
+        cam.appendChild(this.makeTitle(t('addImage')));
         g.appendChild(cam);
       }
 
       // Name (wrapped up to 2 lines) and lifespan — centred beneath the photo.
-      const avgChar = 7.1;
+      // fontScale (control A/A+/A++): escala tipografías y métricas de texto.
+      const fscale = this.config.fontScale || 1;
+      const avgChar = 7.1 * fscale;
       const maxChars = Math.max(6, Math.floor((cw - 24) / avgChar));
-      const lines = this.wrapLabel(node.label, maxChars, 2);
+      let lines = this.wrapLabel(node.label, maxChars, 2);
       const hasDates = Boolean(node.lifespan);
+      let namePx = 13.5 * fscale;
+      let nameLineH = 16 * fscale;
+      // Antes de truncar con «…», probar cuerpo 12px (y una 3ª línea si la
+      // tarjeta no lleva fechas): «María del Carmen Fer…» no identifica a
+      // nadie y en el lienzo no había forma de leer el nombre completo.
+      if (lines.some((l) => l.endsWith('…'))) {
+        const smallChars = Math.max(6, Math.floor((cw - 20) / (6.2 * fscale)));
+        const smallLines = this.wrapLabel(node.label, smallChars, hasDates ? 2 : 3);
+        if (!smallLines.some((l) => l.endsWith('…'))) {
+          lines = smallLines;
+          namePx = 12 * fscale;
+          nameLineH = 14 * fscale;
+        }
+      }
       const tx = cx;
       const textAnchor = 'middle';
 
-      const nameLineH = 16;
       let ty = pcy + rPhoto + 20;
 
       const name = document.createElementNS(this.svgNS, 'text');
@@ -1733,6 +1893,11 @@ export default class TreeRenderer {
       name.setAttribute('x', String(tx));
       name.setAttribute('y', String(ty));
       name.setAttribute('text-anchor', textAnchor);
+      if (namePx !== 13.5) {
+        // Estilo inline: un atributo font-size perdería contra el 13.5px de
+        // la hoja de estilos (.itree-name).
+        name.style.fontSize = `${namePx}px`;
+      }
       lines.forEach((line, i) => {
         const tspan = document.createElementNS(this.svgNS, 'tspan');
         tspan.setAttribute('x', String(tx));
@@ -1747,8 +1912,11 @@ export default class TreeRenderer {
         const dates = document.createElementNS(this.svgNS, 'text');
         dates.setAttribute('class', 'itree-dates');
         dates.setAttribute('x', String(tx));
-        dates.setAttribute('y', String(ty + 17));
+        dates.setAttribute('y', String(ty + 17 * fscale));
         dates.setAttribute('text-anchor', textAnchor);
+        if (fscale !== 1) {
+          dates.style.fontSize = `${12 * fscale}px`;
+        }
         dates.textContent = node.lifespan.replace('-', '–');
         g.appendChild(dates);
       }
@@ -1762,21 +1930,25 @@ export default class TreeRenderer {
         const create = document.createElementNS(this.svgNS, 'g');
         create.setAttribute('class', 'itree-card-create');
         create.setAttribute('data-create-xref', node.id);
-        const bg = document.createElementNS(this.svgNS, 'circle');
+        const pillW = Math.min(cw - 16, 118);
+        const pillY = y + ch - 32;
+        const bg = document.createElementNS(this.svgNS, 'rect');
         bg.setAttribute('class', 'itree-card-create__bg');
-        bg.setAttribute('cx', String(cx));
-        bg.setAttribute('cy', String(y + ch - 14));
-        bg.setAttribute('r', '11');
+        bg.setAttribute('x', String(cx - pillW / 2));
+        bg.setAttribute('y', String(pillY));
+        bg.setAttribute('width', String(pillW));
+        bg.setAttribute('height', '22');
+        bg.setAttribute('rx', '11');
         create.appendChild(bg);
-        const plus = document.createElementNS(this.svgNS, 'text');
-        plus.setAttribute('class', 'itree-card-create__sign');
-        plus.setAttribute('x', String(cx));
-        plus.setAttribute('y', String(y + ch - 14));
-        plus.setAttribute('text-anchor', 'middle');
-        plus.setAttribute('dominant-baseline', 'central');
-        plus.textContent = '+';
-        create.appendChild(plus);
-        create.appendChild(this.makeTitle('Crear individuo'));
+        const pillText = document.createElementNS(this.svgNS, 'text');
+        pillText.setAttribute('class', 'itree-card-create__sign');
+        pillText.setAttribute('x', String(cx));
+        pillText.setAttribute('y', String(pillY + 11));
+        pillText.setAttribute('text-anchor', 'middle');
+        pillText.setAttribute('dominant-baseline', 'central');
+        pillText.textContent = t('addIndividual');
+        create.appendChild(pillText);
+        create.appendChild(this.makeTitle(t('createIndividual')));
         g.appendChild(create);
       }
 
@@ -1788,7 +1960,7 @@ export default class TreeRenderer {
         badge.setAttribute('y', String(y + 16));
         badge.setAttribute('text-anchor', 'end');
         badge.textContent = '↗';
-        badge.appendChild(this.makeTitle('También aparece en otra rama'));
+        badge.appendChild(this.makeTitle(t('implexNote')));
         g.appendChild(badge);
       }
 
@@ -1805,14 +1977,16 @@ export default class TreeRenderer {
         hit.setAttribute('class', 'itree-card-add__hit');
         hit.setAttribute('cx', String(cx));
         hit.setAttribute('cy', String(aby));
-        hit.setAttribute('r', String(dropHw * 0.6));
+        // Área de toque ≥44px: el glifo sigue igual de discreto, pero un dedo
+        // impreciso ya no selecciona la tarjeta al fallar por 3px.
+        hit.setAttribute('r', String(Math.max(22, dropHw * 0.6)));
         addBtn.appendChild(hit);
         const arm = 3; // half-length of each plus stroke
         const plus = document.createElementNS(this.svgNS, 'path');
         plus.setAttribute('class', 'itree-card-add__plus');
         plus.setAttribute('d', `M ${cx - arm} ${aby} H ${cx + arm} M ${cx} ${aby - arm} V ${aby + arm}`);
         addBtn.appendChild(plus);
-        addBtn.appendChild(this.makeTitle('Añadir familiar'));
+        addBtn.appendChild(this.makeTitle(t('addRelative')));
         g.appendChild(addBtn);
       }
 
@@ -1865,6 +2039,13 @@ export default class TreeRenderer {
       const g = document.createElementNS(this.svgNS, 'g');
       g.setAttribute('class', `itree-toggle${collapsed ? ' itree-toggle--collapsed' : ''}`);
       g.setAttribute('data-toggle-xref', node.id);
+
+      const toggleHit = document.createElementNS(this.svgNS, 'circle');
+      toggleHit.setAttribute('class', 'itree-toggle__hit');
+      toggleHit.setAttribute('cx', String(cx));
+      toggleHit.setAttribute('cy', String(ty));
+      toggleHit.setAttribute('r', '20');
+      g.appendChild(toggleHit);
 
       const circle = document.createElementNS(this.svgNS, 'circle');
       circle.setAttribute('class', 'itree-toggle__bg');
@@ -1986,7 +2167,13 @@ export default class TreeRenderer {
     defs.innerHTML = ''
       + '<filter id="itree-shadow" x="-20%" y="-20%" width="140%" height="150%">'
       + '<feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#0b1f33" flood-opacity="0.18"/>'
-      + '</filter>';
+      + '</filter>'
+      // Flecha de descendencia: apunta hacia el hijo en el extremo de cada
+      // línea de filiación, para que la dirección se lea de un vistazo.
+      + '<marker id="itree-arrow" viewBox="0 0 10 10" refX="7.5" refY="5"'
+      + ' markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+      + '<path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" class="itree-arrowhead"></path>'
+      + '</marker>';
     this.svg.appendChild(defs);
   }
 
@@ -2035,6 +2222,24 @@ export default class TreeRenderer {
    * Setup event handlers
    */
   setupEventHandlers() {
+    // Pan/zoom/tap se escuchan en el ESCENARIO completo, no solo en el box
+    // del <svg>: arrastrar desde el «vacío» fuera de los límites del dibujo
+    // también debe mover el árbol. Las zonas de UI reales se excluyen.
+    const surface = this.svg.parentElement || this.svg;
+    const UI_GUARD = '.itree-panel, .itree-panel__open, .itree-fs__zoom, .itree-minimap,'
+      + ' .itree-menu, .itree-onboard, .itree-stage-error, .itree-fs__toast,'
+      + ' .itree-fs__loading, .itree-lightbox, .itree-form-popup, button, input, select, textarea, a';
+    const onUi = (e) => !!(e.target && e.target.closest && e.target.closest(UI_GUARD));
+
+    // Un arrastre nunca debe seleccionar los textos del SVG ni convertirse en
+    // un drag nativo de HTML5 (si algo quedó seleccionado, el navegador
+    // «arrastra la selección» y los pointermove dejan de llegar — el pan
+    // parecía romperse al azar, p. ej. tras cerrar un popup).
+    surface.addEventListener('dragstart', (e) => {
+      if (!onUi(e)) {
+        e.preventDefault();
+      }
+    });
     // The CSS transform scales the SVG around the centre of its layout box
     // (its parent's rect, untouched by the transform itself): every anchored
     // zoom needs that centre to keep the content under the cursor/fingers.
@@ -2056,10 +2261,13 @@ export default class TreeRenderer {
     };
 
     // Zoom with mouse wheel, anchored at the cursor.
-    this.svg.addEventListener('wheel', (e) => {
+    surface.addEventListener('wheel', (e) => {
+      if (onUi(e)) {
+        return;
+      }
       e.preventDefault();
       zoomAt(e.clientX, e.clientY, this.scale * (e.deltaY > 0 ? 0.9 : 1.1));
-    });
+    }, { passive: false });
 
     // Pan by dragging. We capture the pointer for smooth panning, which means
     // the browser's synthetic `click` is delivered to the SVG (the capturing
@@ -2076,6 +2284,20 @@ export default class TreeRenderer {
     let originPanY = 0;
     const pointers = new Map();
     let pinch = null;
+    // Gestos táctiles: tipo del último puntero (el slop de tap es mayor con
+    // dedo que con ratón), doble-toque para acercar y muestras de velocidad
+    // para la inercia al soltar.
+    let lastPointerType = 'mouse';
+    let lastTap = null;
+    let velSamples = [];
+
+    const stopMomentum = () => {
+      if (this.momentumId) {
+        window.cancelAnimationFrame(this.momentumId);
+        this.momentumId = null;
+      }
+    };
+    this.stopMomentum = stopMomentum;
 
     const beginDrag = (x, y) => {
       startX = x;
@@ -2084,10 +2306,32 @@ export default class TreeRenderer {
       originPanY = this.panY;
     };
 
-    this.svg.addEventListener('pointerdown', (e) => {
+    // El menú contextual del navegador puede tragarse el pointerup y dejar el
+    // arrastre «pegado»: resetear el estado al abrirse.
+    surface.addEventListener('contextmenu', () => {
+      dragging = false;
+      pinch = null;
+      pointers.clear();
+      this.svg.classList.remove('itree-dragging');
+    });
+
+    surface.addEventListener('pointerdown', (e) => {
+      // Botón derecho o central del ratón: ni panea ni selecciona (pulsarlos
+      // por error seleccionaba personas y dejaba el cursor de arrastre fijo).
+      if (e.pointerType === 'mouse' && e.button !== 0) {
+        return;
+      }
+      if (onUi(e)) {
+        return;
+      }
+      // Bloquea el inicio de selección de texto bajo el arrastre.
+      e.preventDefault();
+      stopMomentum();
+      lastPointerType = e.pointerType || 'mouse';
+      velSamples = [];
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try {
-        this.svg.setPointerCapture(e.pointerId);
+        surface.setPointerCapture(e.pointerId);
       } catch (err) {
         // InvalidPointerId (already-lifted or synthetic pointer): pan still
         // works, only capture-outside-the-svg is lost.
@@ -2113,7 +2357,7 @@ export default class TreeRenderer {
       beginDrag(e.clientX, e.clientY);
     });
 
-    this.svg.addEventListener('pointermove', (e) => {
+    surface.addEventListener('pointermove', (e) => {
       if (pointers.has(e.pointerId)) {
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
@@ -2134,8 +2378,17 @@ export default class TreeRenderer {
       if (!dragging) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      // Slop según puntero: 4px castiga el pulso tembloroso — el estándar
+      // táctil de los navegadores ronda los 10px.
+      const slop = lastPointerType === 'touch' ? 11 : 4;
+      if (Math.abs(dx) > slop || Math.abs(dy) > slop) {
         moved = true;
+      }
+      if (moved) {
+        velSamples.push({ t: e.timeStamp, x: e.clientX, y: e.clientY });
+        if (velSamples.length > 5) {
+          velSamples.shift();
+        }
       }
       this.panX = originPanX + dx;
       this.panY = originPanY + dy;
@@ -2145,8 +2398,8 @@ export default class TreeRenderer {
     const endPointer = (e) => {
       if (e && pointers.has(e.pointerId)) {
         pointers.delete(e.pointerId);
-        if (this.svg.hasPointerCapture && this.svg.hasPointerCapture(e.pointerId)) {
-          this.svg.releasePointerCapture(e.pointerId);
+        if (surface.hasPointerCapture && surface.hasPointerCapture(e.pointerId)) {
+          surface.releasePointerCapture(e.pointerId);
         }
       }
 
@@ -2168,12 +2421,69 @@ export default class TreeRenderer {
       dragging = false;
       this.svg.classList.remove('itree-dragging');
       if (!moved && e) {
+        // Doble toque (solo dedo): acercar anclado al punto tocado — el pinch
+        // es un gesto difícil para manos mayores.
+        const now = e.timeStamp;
+        if (lastPointerType === 'touch' && lastTap
+            && now - lastTap.t < 320
+            && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 28) {
+          lastTap = null;
+          zoomAt(e.clientX, e.clientY, this.scale * 1.6);
+          return;
+        }
+        lastTap = { t: now, x: e.clientX, y: e.clientY };
         this.handleTap(e.clientX, e.clientY);
+        return;
       }
+      // Inercia al soltar un arrastre con dedo: recorrer un árbol grande sin
+      // ella exige encadenar muchos arrastres cortos. Fricción por frame,
+      // cancelable con cualquier pointerdown; respeta prefers-reduced-motion.
+      const reduceMotion = window.matchMedia
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (moved && e && lastPointerType === 'touch' && velSamples.length >= 2 && !reduceMotion) {
+        const newest = velSamples[velSamples.length - 1];
+        const oldest = velSamples[0];
+        const dt = newest.t - oldest.t;
+        if (dt > 0 && dt < 250) {
+          let vx = (newest.x - oldest.x) / dt;
+          let vy = (newest.y - oldest.y) / dt;
+          if (Math.hypot(vx, vy) > 0.25) {
+            const step = () => {
+              vx *= 0.92;
+              vy *= 0.92;
+              this.panX += vx * 16;
+              this.panY += vy * 16;
+              this.updateTransform();
+              this.momentumId = Math.hypot(vx, vy) > 0.02
+                ? window.requestAnimationFrame(step)
+                : null;
+            };
+            this.momentumId = window.requestAnimationFrame(step);
+          }
+        }
+      }
+      velSamples = [];
     };
 
-    this.svg.addEventListener('pointerup', endPointer);
-    this.svg.addEventListener('pointercancel', endPointer);
+    surface.addEventListener('pointerup', endPointer);
+    surface.addEventListener('pointercancel', endPointer);
+
+    // Teclado: las tarjetas son focusables (tabindex en drawNodes) y
+    // Enter/Espacio selecciona — antes el lienzo era solo-puntero.
+    this.svg.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') {
+        return;
+      }
+      const g = e.target && e.target.closest ? e.target.closest('g.itree-node') : null;
+      if (!g) {
+        return;
+      }
+      e.preventDefault();
+      const node = this.nodeById ? this.nodeById[g.getAttribute('data-xref')] : null;
+      if (node && this.onSelect) {
+        this.onSelect(node);
+      }
+    });
   }
 
   /**
@@ -2232,7 +2542,22 @@ export default class TreeRenderer {
     if (!g) return;
     const xref = g.getAttribute('data-xref');
     const node = this.nodeById ? this.nodeById[xref] : null;
-    if (!node || node.phantom) return;
+    if (!node) return;
+    if (node.phantom) {
+      // La tarjeta «Desconocido» entera abre el alta del individuo.
+      if (node.canComplete && this.onCreate) {
+        this.onCreate(node);
+      }
+      return;
+    }
+    // Persona SIN foto y ya seleccionada: tocar el círculo del retrato abre
+    // «Añadir imagen» (sin seleccionar, solo el icono de cámara).
+    const well = near('.itree-photo-well, .itree-photo-placeholder, .itree-photo-ring');
+    if (well && node.id === this.selectedXref && !node.thumbnail
+      && node.canAddMedia && this.onAddMedia) {
+      this.onAddMedia(node);
+      return;
+    }
     if (this.onSelect) {
       this.onSelect(node);
     } else if (node.url) {
@@ -2245,6 +2570,17 @@ export default class TreeRenderer {
    */
   updateTransform() {
     this.svg.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.scale})`;
+    // Los glifos ♂/♀ se emborronan en tamaños pequeños: solo se muestran
+    // cuando la tarjeta ocupa espacio de sobra en pantalla. Se recalcula solo
+    // cuando cambia la escala (viewGeometry fuerza layout).
+    if (this.scale !== this.lastGlyphScale) {
+      this.lastGlyphScale = this.scale;
+      const g = this.viewGeometry();
+      if (g) {
+        const cardPx = this.config.cardW * g.s0 * this.scale;
+        this.svg.classList.toggle('itree-svg--far', cardPx < 220);
+      }
+    }
     this.updateMinimapViewport();
   }
 
@@ -2385,6 +2721,13 @@ export default class TreeRenderer {
     clone.setAttribute('width', String(width));
     clone.setAttribute('height', String(height));
 
+    // La imagen que la familia imprime o comparte no debe llevar la interfaz:
+    // fuera los «+» de añadir, la cámara, los toggles y el brillo de selección.
+    clone.querySelectorAll('.itree-card-add, .itree-card-create, .itree-card-photo, .itree-toggle')
+      .forEach((el) => el.remove());
+    clone.querySelectorAll('.itree-node--selected')
+      .forEach((el) => el.classList.remove('itree-node--selected'));
+
     const bg = document.createElementNS(this.svgNS, 'rect');
     bg.setAttribute('x', String(minX));
     bg.setAttribute('y', String(minY));
@@ -2399,8 +2742,38 @@ export default class TreeRenderer {
       clone.insertBefore(style, clone.firstChild);
     }
 
-    const xml = new XMLSerializer().serializeToString(clone);
-    return { svg: `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`, width, height };
+    // Retratos como data: URI. Un SVG cargado como <img> (exportación PNG)
+    // tiene PROHIBIDO cargar recursos externos, y el SVG descargado tampoco
+    // resuelve las URLs del servidor fuera del sitio: sin esto, el póster
+    // familiar salía con todos los círculos de foto vacíos.
+    const images = [...clone.querySelectorAll('image')];
+    const embeds = images.map((img) => {
+      const href = img.getAttribute('href') || img.getAttribute('xlink:href') || '';
+      if (!href || href.startsWith('data:')) {
+        return Promise.resolve();
+      }
+      return fetch(href, { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((blob) => new Promise((resolve) => {
+          if (!blob) {
+            resolve();
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => {
+            img.setAttribute('href', reader.result);
+            resolve();
+          };
+          reader.onerror = () => resolve();
+          reader.readAsDataURL(blob);
+        }))
+        .catch(() => {});
+    });
+
+    return Promise.all(embeds).then(() => {
+      const xml = new XMLSerializer().serializeToString(clone);
+      return { svg: `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`, width, height };
+    });
   }
 
   /**
@@ -2464,13 +2837,37 @@ export default class TreeRenderer {
     this.minimapSvg.setAttribute('viewBox', vb);
     this.minimapSvg.innerHTML = '';
 
-    Array.from(this.svg.childNodes).forEach((child) => {
-      if (child.nodeType !== 1 || child.tagName === 'defs' || child.classList.contains('itree-toggle')) {
-        return;
+    // Rectángulos simplificados, no un clon del DOM completo: el clon
+    // duplicaba los <clipPath id=…> (HTML inválido) y re-rasterizaba OTRO
+    // feDropShadow por tarjeta — doble coste justo en móvil.
+    const { nodeSize, cardW, cardH } = this.config;
+    const half = nodeSize / 2;
+    const positions = this.lastPositions || {};
+    const byId = this.nodeById || {};
+
+    Object.keys(positions).forEach((id) => {
+      const node = byId[id];
+      const rect = document.createElementNS(this.svgNS, 'rect');
+      const cx = positions[id].x + half;
+      const cy = positions[id].y + half;
+      rect.setAttribute('x', String(cx - cardW / 2));
+      rect.setAttribute('y', String(cy - cardH / 2));
+      rect.setAttribute('width', String(cardW));
+      rect.setAttribute('height', String(cardH));
+      rect.setAttribute('rx', '14');
+      let cls = 'itree-minimap__card';
+      if (node) {
+        if (node.phantom) {
+          cls += ' itree-minimap__card--phantom';
+        } else if (node.sex === 'M' || node.sex === 'F') {
+          cls += ` itree-minimap__card--${node.sex}`;
+        }
+        if (node.id === this.lastRoot) {
+          cls += ' itree-minimap__card--root';
+        }
       }
-      const clone = child.cloneNode(true);
-      clone.removeAttribute('filter');
-      this.minimapSvg.appendChild(clone);
+      rect.setAttribute('class', cls);
+      this.minimapSvg.appendChild(rect);
     });
 
     const vp = document.createElementNS(this.svgNS, 'rect');
@@ -2539,8 +2936,13 @@ export default class TreeRenderer {
     }
     const px = g.offsetX + (cx - g.minX) * g.s0;
     const py = g.offsetY + (cy - g.minY) * g.s0;
+    // bottomInset (móvil, bottom sheet abierto): centra en el área VISIBLE —
+    // sin esto, tocar a un pariente en el panel lo centraba detrás del sheet.
+    const inset = typeof this.config.bottomInset === 'function'
+      ? Math.min(this.config.bottomInset() || 0, g.sh * 0.7)
+      : 0;
     this.panX = this.scale * (g.sw / 2 - px);
-    this.panY = this.scale * (g.sh / 2 - py);
+    this.panY = this.scale * ((g.sh - inset) / 2 - py);
     this.updateTransform();
   }
 
@@ -2573,15 +2975,108 @@ export default class TreeRenderer {
   }
 
   /**
-   * Show error message
+   * Estado de error sobre el escenario: overlay HTML legible (≥16px) con
+   * botón de reintento opcional — un <text> SVG suelto no daba salida.
    */
-  showError(message) {
-    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    text.setAttribute('x', '50%');
-    text.setAttribute('y', '50%');
-    text.setAttribute('text-anchor', 'middle');
-    text.setAttribute('class', 'itree-svg-error');
-    text.textContent = message;
-    this.svg.appendChild(text);
+  showError(message, retryLabel = null, onRetry = null) {
+    const stage = this.svg.parentElement;
+    if (!stage) {
+      return;
+    }
+    this.clearError();
+    const box = document.createElement('div');
+    box.className = 'itree-stage-error';
+    box.setAttribute('role', 'alert');
+    const p = document.createElement('p');
+    p.className = 'itree-stage-error__msg';
+    p.textContent = message;
+    box.appendChild(p);
+    if (onRetry) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'itree-stage-error__btn';
+      btn.textContent = retryLabel || t('retry');
+      btn.addEventListener('click', () => {
+        this.clearError();
+        onRetry();
+      });
+      box.appendChild(btn);
+    }
+    stage.appendChild(box);
+    this.errorBox = box;
+  }
+
+  clearError() {
+    if (this.errorBox) {
+      this.errorBox.remove();
+      this.errorBox = null;
+    }
+  }
+
+  /**
+   * Posición (en el sistema del box sin transformar) del centro de una
+   * tarjeta — con holdAnchor mantiene a la persona pulsada quieta en
+   * pantalla tras un re-render que añade parientes.
+   */
+  screenPointOf(xref) {
+    const g = this.viewGeometry();
+    const pos = this.lastPositions ? this.lastPositions[xref] : null;
+    if (!g || !pos) {
+      return null;
+    }
+    const half = this.config.nodeSize / 2;
+    return {
+      px: g.offsetX + (pos.x + half - g.minX) * g.s0,
+      py: g.offsetY + (pos.y + half - g.minY) * g.s0,
+    };
+  }
+
+  holdAnchor(xref, before) {
+    const after = this.screenPointOf(xref);
+    if (!before || !after) {
+      return;
+    }
+    this.panX += (before.px - after.px) * this.scale;
+    this.panY += (before.py - after.py) * this.scale;
+    this.updateTransform();
+  }
+
+  /**
+   * Escala de texto (control A/A+/A++ del panel de opciones): agranda la
+   * tipografía de las tarjetas SIN perder contexto (a diferencia del zoom).
+   * La tarjeta y la separación de generaciones crecen lo justo para que la
+   * 2ª línea y las fechas sigan cabiendo.
+   */
+  setFontScale(factor) {
+    const f = Math.max(1, Math.min(1.6, factor || 1));
+    this.config.fontScale = f;
+    this.config.cardH = Math.round(this.baseCardH + (f - 1) * 46);
+    this.config.genSpacing = Math.round(this.baseGenSpacing + (f - 1) * 46);
+    if (this.currentGraph) {
+      const view = this.captureView();
+      this.renderGraph(this.currentGraph);
+      this.restoreView(view);
+    }
+  }
+
+  /**
+   * Re-encuadre completo: ajuste de todo el árbol + zoom legible en pantallas
+   * compactas + centrado en la persona indicada (o la seleccionada/raíz).
+   * Se usa al redimensionar la ventana o girar el dispositivo — sin esto la
+   * vista hereda un zoom pensado para el tamaño anterior.
+   */
+  refit(xref = null) {
+    this.scale = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this.ensureReadableZoom();
+    const target = xref
+      || this.selectedXref
+      || (this.currentGraph ? this.currentGraph.root : null);
+    if (target && this.lastPositions && this.lastPositions[target]) {
+      this.centerOnNode(target);
+      return;
+    }
+    this.updateTransform();
   }
 }

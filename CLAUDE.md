@@ -8,7 +8,14 @@ Este archivo solo recoge lo **no evidente** para editar y probar cambios.
 
 ## Dónde se sirve (crítico)
 
-El sitio en vivo (`http://localhost/myfamilytree`) se sirve desde `../myfamilytree/modules_v4/improved-tree`, **no** desde `../webtrees/...`. `webpack.config.js` (target `webtrees`, el de `npm run dev`/`build`) copia ahí. Si editas la ruta, mantenla apuntando a `myfamilytree` o los cambios no se verán.
+El sitio en vivo (`http://localhost/myfamilytree`) lo sirve Docker **dentro de WSL** (distro `Ubuntu`) y carga el módulo desde `\\wsl.localhost\Ubuntu\home\svelascs\webtrees\webtree-docker\www\myfamilytree\modules_v4\improved-tree`, **no** desde este directorio fuente ni desde el `../myfamilytree` de Windows (solo copia de seguridad). `webpack.config.js` (target `webtrees`, el de `npm run dev`/`build`) escribe directamente en esa ruta UNC (constante `MODULES_DIR`, sobreescribible con `WEBTREES_MODULES_DIR`). También puede desplegarse con `..\..\deploy-modules.ps1`. Si el build falla con "no se puede acceder a la ruta", arranca la distro con `wsl -d Ubuntu`.
+
+Verificado 2026-08-20 tras la migración:
+
+- `npm run build` desde Windows funciona (~10 s) y escribe por UNC. **Webpack omite ficheros idénticos** (`compareBeforeEmit`): mtimes viejos en el destino NO significan fallo si el contenido no cambió.
+- La URL "pelada" `http://localhost/myfamilytree/` devuelve **404 del propio webtrees** (fija cookies): navega siempre con `index.php?route=...`.
+- La caché de webtrees (incluida la de grafo del módulo) vive en **tmpfs** del contenedor: se vacía al reiniciar `webapp_web`; regenerable, sin más efecto que una primera carga fría.
+- Contenedores: `webapp_web` (:80), `webapp_db` (:3306), `webapp_pma` (:8080), compose en `Ubuntu:~/webtrees/webtree-docker/`.
 
 ## Editar y compilar
 

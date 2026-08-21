@@ -20,3 +20,4 @@ dev/chrome-profile*/
 
 # Claude
 .playwright-mcp/
+docs/

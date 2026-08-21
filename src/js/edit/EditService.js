@@ -191,7 +191,14 @@ export default class EditService extends EventTarget {
       this.emit('op:start', { opId, op });
       let result;
       try {
-        const response = await postForm(op.url, op.fields || {});
+        // Tope de espera: un POST que nunca responde dejaba SU toast girando
+        // Y bloqueaba en silencio todas las ediciones encoladas detrás.
+        // Ojo: al vencer, el cambio puede haberse guardado igualmente en el
+        // servidor — el mensaje pide comprobarlo antes de repetir.
+        const deadline = new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('op-timeout')), 30000);
+        });
+        const response = await Promise.race([postForm(op.url, op.fields || {}), deadline]);
         if (op.expect === 'nocontent') {
           result = await classifyNoContent(response, op.url);
         } else if (op.expect === 'json') {

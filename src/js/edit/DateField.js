@@ -91,16 +91,42 @@ function convertSlashTokens(str) {
   return bad ? null : out;
 }
 
+// Calificadores en lenguaje natural (es/en) → GEDCOM. La abuela escribe
+// «hacia 1900» o «antes de la guerra»… bueno, «antes de 1936» — y funciona;
+// antes solo se aceptaban los literales ingleses ABT/BEF/AFT.
+const NATURAL_PREFIXES = [
+  [/^(?:hacia|aprox\.?|aproximadamente|sobre|about|around|circa|c\.)\s+/i, 'ABT '],
+  [/^(?:antes de|antes del|antes|before)\s+/i, 'BEF '],
+  [/^(?:despu[eé]s de|despu[eé]s del|despu[eé]s|after)\s+/i, 'AFT '],
+];
+
+function applyNaturalPrefixes(str) {
+  const s = (str || '').trim();
+  const between = s.match(/^(?:entre|between)\s+(.+?)\s+(?:y|and)\s+(.+)$/i);
+  if (between) {
+    return `BET ${between[1]} AND ${between[2]}`;
+  }
+  for (let i = 0; i < NATURAL_PREFIXES.length; i += 1) {
+    const [re, gedcom] = NATURAL_PREFIXES[i];
+    if (re.test(s)) {
+      return s.replace(re, gedcom);
+    }
+  }
+  return s;
+}
+
 /**
- * Canonical GEDCOM form: slash tokens converted, trimmed, single spaces,
- * uppercase. The core's Date parser only recognises uppercase
- * qualifiers/months ('abt 1850' would lose its qualifier), so payload
- * builders must send this form. An invalid slash token is left as-is on
- * purpose: no GEDCOM production accepts '/', so validation rejects it.
+ * Canonical GEDCOM form: natural-language qualifiers mapped, slash tokens
+ * converted, trimmed, single spaces, uppercase. The core's Date parser only
+ * recognises uppercase qualifiers/months ('abt 1850' would lose its
+ * qualifier), so payload builders must send this form. An invalid slash token
+ * is left as-is on purpose: no GEDCOM production accepts '/', so validation
+ * rejects it.
  */
 export function normalizeGedcomDate(str) {
-  const converted = convertSlashTokens(str || '');
-  return (converted === null ? (str || '') : converted)
+  const natural = applyNaturalPrefixes(str || '');
+  const converted = convertSlashTokens(natural);
+  return (converted === null ? natural : converted)
     .trim().replace(/\s+/g, ' ').toUpperCase()
     // Canonical day: '05 MAY 1955' and '5 MAY 1955' are the same date, so a
     // zero-padded day must not read as a change (no-op edit detection).
@@ -160,6 +186,21 @@ export function gedcomToSlash(str) {
   return gedcomDateValid(out) ? out : null;
 }
 
+// Forma amable de un GEDCOM con calificador simple: 'ABT 1900' → «hacia 1900»
+// (o "about 1900"). Devuelve null cuando no hay equivalente amable.
+export function gedcomToFriendly(str, spanish) {
+  const norm = normalizeGedcomDate(str);
+  const m = norm.match(/^(ABT|BEF|AFT) (.+)$/);
+  if (!m || !isSimple(m[2])) {
+    return null;
+  }
+  const words = spanish
+    ? { ABT: 'hacia', BEF: 'antes de', AFT: 'después de' }
+    : { ABT: 'about', BEF: 'before', AFT: 'after' };
+  const rest = gedcomToSlash(m[2]);
+  return `${words[m[1]]} ${rest === null ? m[2] : rest}`;
+}
+
 // {year, month} of a (possibly prefixed) simple date, or null — only used to
 // pick the calendar's opening view, so it is deliberately lenient.
 function parseSimple(value) {
@@ -216,7 +257,12 @@ export function dateField(labelText, opts = {}) {
   }
   if (opts.value) {
     const slash = gedcomToSlash(opts.value);
-    input.value = slash === null ? opts.value : slash;
+    const friendly = slash === null ? gedcomToFriendly(opts.value, isSpanish()) : null;
+    if (slash !== null) {
+      input.value = slash;
+    } else {
+      input.value = friendly === null ? opts.value : friendly;
+    }
   }
   row.appendChild(input);
 
@@ -249,7 +295,15 @@ export function dateField(labelText, opts = {}) {
       return;
     }
     const slash = gedcomToSlash(input.value);
-    const shown = slash === null ? normalizeGedcomDate(input.value) : slash;
+    let shown = slash;
+    if (shown === null) {
+      // Calificadores en forma amable («hacia 1900»), GEDCOM solo como
+      // último recurso (rangos BET/FROM).
+      shown = gedcomToFriendly(input.value, isSpanish());
+    }
+    if (shown === null) {
+      shown = normalizeGedcomDate(input.value);
+    }
     if (shown !== input.value) {
       input.value = shown;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -454,7 +508,14 @@ export function dateField(labelText, opts = {}) {
   const open = () => {
     const parsed = parseSimple(input.value);
     const now = new Date();
-    view = parsed || { year: now.getFullYear(), month: now.getMonth() };
+    // Campo vacío: abrir en una década plausible para el tipo de hecho
+    // (opts.emptyStartYear, p. ej. nacimiento → hace ~80 años) en vez del
+    // mes actual — retroceder 130 años a golpe de flecha era un castigo.
+    const fallbackYear = opts.emptyStartYear || now.getFullYear();
+    view = parsed || {
+      year: fallbackYear,
+      month: opts.emptyStartYear ? 0 : now.getMonth(),
+    };
     jumpOpen = false; // reopening always starts on the day grid
     paint();
     pop.classList.remove('itree-dpick--left');

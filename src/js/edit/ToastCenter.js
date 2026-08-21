@@ -73,6 +73,12 @@ export default class ToastCenter {
     this.host.className = 'itree-toasts';
     this.host.setAttribute('role', 'status');
     this.host.setAttribute('aria-live', 'polite');
+    // Canal aparte para errores: role=alert se anuncia de inmediato, mientras
+    // que el host polite puede quedar sin leer si el usuario está navegando.
+    this.alertEl = document.createElement('div');
+    this.alertEl.className = 'itree-toasts__sr-alert';
+    this.alertEl.setAttribute('role', 'alert');
+    this.host.appendChild(this.alertEl);
     root.appendChild(this.host);
     return this.host;
   }
@@ -131,6 +137,9 @@ export default class ToastCenter {
     if (typeof text === 'string') {
       toast.textEl.textContent = text;
     }
+    if (state === 'error' && this.alertEl) {
+      this.alertEl.textContent = typeof text === 'string' ? text : toast.textEl.textContent;
+    }
     toast.actionsEl.replaceChildren();
     actions.forEach((action) => {
       const btn = document.createElement('button');
@@ -159,10 +168,9 @@ export default class ToastCenter {
     }
     toast.el.remove();
     this.toasts.delete(id);
-    if (this.host && this.toasts.size === 0) {
-      this.host.remove();
-      this.host = null;
-    }
+    // El host queda montado aunque no tenga toasts: muchas tecnologías de
+    // asistencia no anuncian el contenido de una live region recién insertada,
+    // así que destruirlo y recrearlo silenciaba el primer toast de cada tanda.
   }
 
   // Keep at most MAX_TOASTS stacked: drop the oldest settled one first, or

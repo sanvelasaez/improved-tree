@@ -254,6 +254,28 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     z-index: 30; // above the stage so the options popover clears the minimap
   }
 
+  // Fila de migas del recorrido, bajo la barra. Se rellena desde JS
+  // (renderCrumbs); con una sola miga (sin separadores) no aporta nada y
+  // se oculta — :has() falta solo en navegadores muy antiguos, donde la
+  // fila simplemente queda visible con la miga actual.
+  &__crumbs {
+    display: flex;
+    align-items: center;
+    gap: 0.15rem;
+    padding: 0.3rem 0.95rem;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    background: rgba(15, 20, 27, 0.55);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    position: relative;
+    z-index: 25;
+
+    &:empty,
+    &:not(:has(.itree-crumb__sep)) {
+      display: none;
+    }
+  }
+
   &__close {
     flex: 0 0 auto;
     display: grid;
@@ -354,6 +376,10 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     top: calc(100% + 10px);
     right: 0;
     z-index: 20;
+    // Red de seguridad para ventanas bajas (móvil apaisado): sin scroll, las
+    // opciones inferiores quedaban fuera de pantalla e inaccesibles.
+    max-height: calc(100dvh - 120px);
+    overflow-y: auto;
     display: none;
     flex-direction: column;
     align-items: stretch;
@@ -385,7 +411,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     gap: 0.15rem;
 
     span {
-      font-size: 0.6rem;
+      font-size: 0.75rem;
       font-weight: 600;
       letter-spacing: 0.08em;
       text-transform: uppercase;
@@ -467,7 +493,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     text-overflow: ellipsis;
     max-width: min(22ch, 20vw);
 
-    @media (max-width: 720px) { display: none; }
+    @media (max-width: 720px), (pointer: coarse) and (max-height: 500px) { display: none; }
   }
 
   // ── History helm: centred back · name · forward ────────────────
@@ -503,16 +529,22 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   }
 
   &__legend-toggle {
-    display: grid;
-    place-items: center;
-    width: 38px;
+    // Chip icono+texto: solo una «i» era indescifrable para quien no conoce
+    // el patrón. En pantallas estrechas el texto se oculta (queda aria-label).
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
     height: 38px;
-    padding: 0;
+    padding: 0 0.8rem;
     color: #e6ebf1;
+    font: inherit;
+    font-size: 0.85rem;
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 50%;
+    border-radius: 19px;
     cursor: pointer;
+    white-space: nowrap;
     transition: color 0.15s ease, border-color 0.15s ease;
 
     &:hover,
@@ -520,6 +552,16 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     &[aria-expanded='true'] {
       color: $brass-strong;
       border-color: rgba(217, 164, 65, 0.55);
+    }
+
+    @media (max-width: 900px) {
+      width: 38px;
+      padding: 0;
+      border-radius: 50%;
+
+      .itree-fs__legend-label {
+        display: none;
+      }
     }
   }
 
@@ -1008,7 +1050,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 
   &__section-title {
     margin: 0 0 0.4rem;
-    font-size: 0.64rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.16em;
     text-transform: uppercase;
@@ -1025,7 +1067,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__open {
     position: absolute;
     top: 12px;
-    left: 12px;
+    left: calc(12px + env(safe-area-inset-left, 0px));
     z-index: 4;
     display: grid;
     place-items: center;
@@ -1068,7 +1110,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 
   &__label {
     flex: 0 0 100%;
-    font-size: 0.62rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -1146,7 +1188,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   }
 
   &__title {
-    font-size: 0.64rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.16em;
     text-transform: uppercase;
@@ -1199,7 +1241,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 
   &__date {
     display: block;
-    font-size: 0.62rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.06em;
     color: #8a97a5;
@@ -1283,7 +1325,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__label {
     display: block;
     margin: 0 0 0.15rem 0.5rem;
-    font-size: 0.6rem;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.12em;
     text-transform: uppercase;
@@ -1505,7 +1547,8 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
 .itree-sr {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  flex-wrap: wrap; // la línea de contexto (lugar/padres) baja a una 2ª fila
+  gap: 0.15rem 0.55rem;
   width: 100%;
   padding: 0.5rem 0.7rem;
   font: inherit;
@@ -1551,6 +1594,25 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     flex: 0 0 auto;
     font-size: 0.78rem;
     color: #8a97a5;
+  }
+
+  // Segunda línea: lugar de nacimiento y padres, para distinguir homónimos.
+  &__ctx {
+    flex: 0 0 100%;
+    padding-left: calc(9px + 0.55rem); // alineada con el nombre (tras el punto)
+    font-size: 0.78rem;
+    color: #93a1b3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // Fila final no clicable cuando el servidor cortó la lista.
+  &__more {
+    padding: 0.55rem 0.7rem;
+    font-size: 0.8rem;
+    color: $brass;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   &__empty {
@@ -1635,9 +1697,11 @@ $sex-colors: (
   }
 
   .itree-dates {
-    font-size: 11px;
+    // 12px y un gris más oscuro: #6a7583 a 11px quedaba por debajo de AA
+    // (≈4.3:1) sobre los lavados de sexo.
+    font-size: 12px;
     letter-spacing: 0.03em;
-    fill: #6a7583;
+    fill: #57626f;
   }
 
   // The coloured top cap (a filled path). Solid so it reads as a crisp edge.
@@ -1693,7 +1757,28 @@ $sex-colors: (
 
   .itree-implex-badge {
     font-size: 12px;
-    fill: #8a93a0;
+    fill: #5f6b79; // ≥4.5:1 sobre la tarjeta clara (antes #8a93a0 ≈3.5:1)
+  }
+
+  // Glifo ♂/♀: refuerzo no cromático del sexo, en el color del cap.
+  .itree-sex-glyph {
+    font-size: 12px;
+    font-weight: 700;
+    pointer-events: none;
+    user-select: none;
+
+    &--M { fill: #3b6ea5; }
+    &--F { fill: #b5487a; }
+  }
+
+  // Foco de teclado visible en las tarjetas (ahora son focusables).
+  &:focus-visible {
+    outline: none;
+
+    .itree-card {
+      stroke: #8ecafc;
+      stroke-width: 3;
+    }
   }
 
   // Sex-specific card wash, coloured outline and top cap
@@ -1710,8 +1795,13 @@ $sex-colors: (
     }
   }
 
-  // Focus person (root of the entry). No styling: the entry person is not the
-  // marker — the selected (currently focused) card is, so they never desync.
+  // Persona inicial (raíz de la entrada): marcador ESTABLE, independiente de
+  // la selección — contorno dorado fijo sin animación. La leyenda lo anuncia
+  // como «Persona inicial»; sin esta regla la entrada mentía (no había estilo).
+  &--root .itree-card {
+    stroke: $brass;
+    stroke-width: 2.25;
+  }
 
   &--limited .itree-card {
     stroke-dasharray: 4 3;
@@ -1746,15 +1836,17 @@ $sex-colors: (
   // Phantom spouse: an unknown partner inferred from shared children. Drawn as a
   // hollow, dashed plaque so it reads as "not yet a record".
   &--phantom {
+    // Con opacidad 0.4 el relleno efectivo sobre el fondo oscuro dejaba el
+    // texto a ≈1.2:1 (ilegible) — justo la señal de «aquí falta alguien».
     .itree-card {
-      fill: rgba(247, 243, 234, 0.4);
-      stroke: #b0a37f;
+      fill: rgba(247, 243, 234, 0.85);
+      stroke: #6f6244;
       stroke-dasharray: 5 4;
-      stroke-width: 1.2;
+      stroke-width: 1.4;
     }
 
     .itree-name {
-      fill: #8a7f6a;
+      fill: #4f4738;
       font-style: italic;
     }
   }
@@ -1772,8 +1864,8 @@ $sex-colors: (
 
     &__sign {
       fill: #12283b;
-      font-family: $serif;
-      font-size: 16px;
+      font-family: $sans;
+      font-size: 11px;
       font-weight: 700;
       text-anchor: middle;
       dominant-baseline: central;
@@ -1810,6 +1902,14 @@ $sex-colors: (
       stroke: #f0d9a8; // brighter brass on hover
       stroke-width: 2;
     }
+  }
+
+  // Hits transparentes de cámara y crear-fantasma: glifo pequeño, área de
+  // toque generosa (mismo patrón que el «+» de añadir familiar).
+  .itree-card-photo__hit,
+  .itree-card-create__hit {
+    fill: transparent;
+    pointer-events: all;
   }
 }
 
@@ -1912,7 +2012,7 @@ $sex-colors: (
   // Role of the person within the clicked relation (Husband, Mother, Son…).
   &__role {
     font-family: $sans;
-    font-size: 0.62rem;
+    font-size: 0.75rem;
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -2018,6 +2118,12 @@ $sex-colors: (
 // Collapse/expand toggles
 .itree-toggle {
   cursor: pointer;
+
+  // Área de toque invisible más generosa que el glifo de 18px.
+  &__hit {
+    fill: transparent;
+    pointer-events: all;
+  }
 
   &__bg {
     fill: #12283b;
@@ -2154,7 +2260,7 @@ $sex-colors: (
   backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 10px;
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   color: #c4cdda;
   z-index: 2;
 
@@ -2170,16 +2276,34 @@ $sex-colors: (
     height: 12px;
     border-radius: 3px;
     display: inline-block;
+    flex: 0 0 auto;
 
     &--M { background: #e9f1fb; border: 2px solid #3b6ea5; }
     &--F { background: #fbeaf2; border: 2px solid #b5487a; }
 
-    // The principal is marked by a golden border + breathing glow. Mirror it in
-    // the legend as a neutral chip ringed in brass with a soft glow.
+    // Persona inicial: contorno dorado fijo (igual que --root en el lienzo).
     &--root {
+      background: #f3f6f9;
+      border: 2px solid $brass;
+    }
+
+    // Persona seleccionada: el resplandor que respira.
+    &--selected {
       background: #f3f6f9;
       border: 2px solid $brass-strong;
       box-shadow: 0 0 5px rgba(224, 164, 25, 0.7);
+    }
+
+    // Tarjeta fantasma «Desconocido».
+    &--phantom {
+      background: rgba(247, 243, 234, 0.85);
+      border: 2px dashed #6f6244;
+    }
+
+    // Datos limitados por privacidad.
+    &--limited {
+      background: #eef1f5;
+      border: 2px dashed #7c8794;
     }
 
     &--pending {
@@ -2192,9 +2316,455 @@ $sex-colors: (
     width: 16px;
     height: 0;
     display: inline-block;
+    flex: 0 0 auto;
 
     &--lineage { border-top: 2px solid #9fb0c3; }
     &--spouse { border-top: 2px solid #{$brass}; }
+    &--sibling { border-top: 2px dotted #9fb0c3; }
+  }
+
+  // Glifo de implex (↗): mismo tamaño visual que un swatch.
+  &__glyph {
+    flex: 0 0 auto;
+    width: 14px;
+    font-style: normal;
+    font-weight: 700;
+    text-align: center;
+    color: $brass;
+  }
+}
+
+// Coachmark de bienvenida — tres gestos básicos, letra grande, un solo uso.
+.itree-onboard {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: rgba(10, 15, 22, 0.62);
+  backdrop-filter: blur(2px);
+
+  &__card {
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+    width: min(400px, 100%);
+    padding: 1.6rem 1.7rem;
+    background: #1b2432;
+    border: 1px solid rgba(217, 164, 65, 0.35);
+    border-radius: 16px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  }
+
+  &__eyebrow {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: $brass;
+  }
+
+  &__title {
+    margin: 0;
+    font-family: $serif;
+    font-size: 1.35rem;
+    font-weight: 600;
+    color: $brass-strong;
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    font-size: 1.02rem;
+    line-height: 1.45;
+    color: #e7ecf3;
+
+    svg {
+      flex: 0 0 auto;
+      color: $brass;
+    }
+  }
+
+  &__text {
+    margin: 0;
+    font-size: 1.05rem;
+    line-height: 1.55;
+    color: #e7ecf3;
+    min-height: 4.6em; // los pasos no «saltan» de altura al cambiar de texto
+  }
+
+  &__dots {
+    display: flex;
+    gap: 7px;
+    justify-content: center;
+  }
+
+  &__dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.22);
+
+    &--on {
+      background: $brass-strong;
+    }
+  }
+
+  &__footer {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-top: 0.3rem;
+
+    .itree-onboard__btn {
+      flex: 1 1 auto;
+    }
+  }
+
+  &__skip {
+    flex: 0 0 auto;
+    padding: 0.7rem 1rem;
+    font: inherit;
+    font-size: 0.95rem;
+    color: #a9b4c2;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      color: #e7ecf3;
+      border-color: rgba(255, 255, 255, 0.4);
+    }
+  }
+
+  &__btn {
+    padding: 0.75rem 1.5rem;
+    font: inherit;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: #201603;
+    background: linear-gradient(180deg, $brass-strong 0%, $brass 100%);
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: 0 6px 16px rgba(217, 164, 65, 0.35);
+
+    &:hover,
+    &:focus-visible {
+      filter: brightness(1.05);
+    }
+  }
+}
+
+// Arrastrar por el árbol nunca debe seleccionar los textos del SVG.
+.itree-fs__svg,
+.itree-minimap {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+// Los glifos de sexo se ocultan cuando las tarjetas se ven pequeñas
+// (de lejos se emborronan y ensucian más de lo que aportan).
+.itree-svg--far .itree-sex-glyph {
+  display: none;
+}
+
+// Punta de flecha de las líneas de descendencia (marker itree-arrow).
+.itree-arrowhead {
+  fill: #9fb0c3;
+  // context-stroke: la punta hereda el color ACTUAL de su línea (hover,
+  // línea dorada de la rama principal…). El fill anterior queda de fallback.
+  fill: context-stroke;
+  stroke: none;
+}
+
+// Relaciones conceptuales del minimapa.
+.itree-minimap__edge {
+  stroke: rgba(159, 176, 195, 0.45);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+// Input de archivo nativo visible del formulario de imagen.
+.itree-form__input--file {
+  padding: 0.45rem;
+  cursor: pointer;
+
+  &::file-selector-button {
+    margin-right: 0.7rem;
+    padding: 0.45rem 1rem;
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: #201603;
+    background: linear-gradient(180deg, #e8b962 0%, #d9a441 100%);
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+}
+
+// Zona de imagen del formulario: arrastrar y soltar como alternativa.
+.itree-dropzone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  border: 2px dashed rgba(217, 164, 65, 0.45);
+  border-radius: 10px;
+  background: rgba(217, 164, 65, 0.05);
+  transition: border-color 0.15s ease, background 0.15s ease;
+
+  &.is-over {
+    border-color: $brass-strong;
+    background: rgba(217, 164, 65, 0.14);
+  }
+
+  &__text {
+    font-size: 0.92rem;
+    color: #b9c3d0;
+  }
+
+  &__pick {
+    cursor: pointer;
+
+    &.is-disabled {
+      opacity: 0.5;
+      pointer-events: none;
+    }
+  }
+
+  &__file {
+    flex: 1 1 100%;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: $brass-strong;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+// Oculto accesible (inputs file dentro de <label>).
+.itree-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+// Campos antiguos de nivel/profundidad: siguen en el DOM como almacén del
+// control «Generaciones» de la barra, pero ya no se muestran.
+.itree-fs__field--legacy,
+.itree-fs__group--legacy {
+  display: none !important;
+}
+
+// ── Control «Generaciones» de la barra ─────────────────────────────
+.itree-fs__gens {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.itree-fs__gens-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 38px;
+  padding: 0 0.8rem;
+  color: #e6ebf1;
+  font: inherit;
+  font-size: 0.85rem;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 19px;
+  cursor: pointer;
+  white-space: nowrap;
+
+  strong {
+    color: $brass-strong;
+  }
+
+  &:hover,
+  &:focus-visible,
+  &[aria-expanded='true'] {
+    color: $brass-strong;
+    border-color: rgba(217, 164, 65, 0.55);
+  }
+}
+
+.itree-fs__gens-pop {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  z-index: 32;
+  width: min(300px, 88vw);
+  padding: 1rem 1.1rem;
+  background: rgba(18, 24, 33, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+}
+
+.itree-fs__gens-close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  color: #9aa5b1;
+  font-size: 1.1rem;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    color: #eef2f6;
+    background: rgba(255, 255, 255, 0.08);
+  }
+}
+
+.itree-fs__gens-title {
+  margin: 0 1.4rem 0.8rem 0;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #b9c3d0;
+}
+
+.itree-fs__gens-range {
+  width: 100%;
+  margin: 0.2rem 0 0.1rem;
+  accent-color: #{$brass};
+  cursor: pointer;
+}
+
+.itree-fs__gens-marks {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 3px;
+  font-size: 0.82rem;
+  color: #b9c3d0;
+
+  span:last-child {
+    font-weight: 700;
+    color: $brass-strong;
+  }
+}
+
+.itree-fs__gens-sib {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.8rem;
+  padding-top: 0.8rem;
+  font-size: 0.92rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+// Fila A / A+ / A++ del panel de opciones.
+.itree-fs__fontscale {
+  display: inline-flex;
+  gap: 0.35rem;
+
+  .itree-fs__btn[aria-pressed='true'] {
+    color: #201603;
+    background: linear-gradient(180deg, $brass-strong 0%, $brass 100%);
+    border-color: transparent;
+  }
+}
+
+// Control real resaltado por el paso activo del tutorial. El z-index lo saca
+// por encima del velo del tutorial (45) cuando vive dentro del escenario.
+@keyframes itree-tut-pulse {
+  0%,
+  100% { outline-color: rgba(232, 185, 98, 0.95); }
+  50% { outline-color: rgba(232, 185, 98, 0.35); }
+}
+
+.itree-tutorial-glow {
+  position: relative;
+  z-index: 46 !important;
+  outline: 3px solid $brass-strong;
+  outline-offset: 3px;
+  border-radius: 12px;
+  animation: itree-tut-pulse 1.6s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+// Estado de error del escenario: overlay HTML centrado y legible, con botón
+// grande de reintento (sustituye al antiguo <text> SVG perdido en el lienzo).
+.itree-stage-error {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 2rem;
+  text-align: center;
+
+  &__msg {
+    margin: 0;
+    max-width: 34ch;
+    font-size: 1.05rem;
+    line-height: 1.5;
+    color: #dde4ec;
+  }
+
+  &__btn {
+    padding: 0.7rem 1.6rem;
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #201603;
+    background: linear-gradient(180deg, $brass-strong 0%, $brass 100%);
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: 0 6px 16px rgba(217, 164, 65, 0.35);
+
+    &:hover,
+    &:focus-visible {
+      filter: brightness(1.05);
+    }
+  }
+}
+
+// Botón de reintento del panel de detalle (fallo de carga).
+.itree-panel__retry {
+  display: block;
+  margin: 0.4rem auto 0;
+  padding: 0.5rem 1.2rem;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: $brass-strong;
+  background: rgba(217, 164, 65, 0.12);
+  border: 1px solid rgba(217, 164, 65, 0.45);
+  border-radius: 999px;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    background: rgba(217, 164, 65, 0.2);
   }
 }
 
@@ -2231,6 +2801,16 @@ $sex-colors: (
     .itree-edge__hit {
       pointer-events: none;
     }
+  }
+
+  // Tarjetas simplificadas (rects) del minimapa nuevo.
+  &__card {
+    fill: #b9c3cf;
+
+    &--M { fill: #6f9cc7; }
+    &--F { fill: #cc7ba3; }
+    &--phantom { fill: rgba(247, 243, 234, 0.45); }
+    &--root { fill: #{$brass}; }
   }
 
   &__viewport {
@@ -2416,7 +2996,7 @@ $sex-colors: (
 
   &__hint-error {
     margin: 0;
-    font-size: 0.72rem;
+    font-size: 0.8rem;
     color: #e08585;
   }
 
@@ -2646,7 +3226,7 @@ $sex-colors: (
   }
 
   &__wheel-label {
-    font-size: 0.65rem;
+    font-size: 0.75rem;
     color: rgba(244, 236, 218, 0.5);
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -2733,7 +3313,7 @@ $sex-colors: (
   }
 
   &__dow {
-    font-size: 0.65rem;
+    font-size: 0.75rem;
     color: rgba(244, 236, 218, 0.5);
     text-align: center;
   }
@@ -2995,6 +3575,16 @@ $sex-colors: (
   max-width: min(360px, calc(100vw - 32px));
   font-family: $sans;
 
+  // Live region de errores solo para lectores de pantalla.
+  &__sr-alert {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   &__item {
     display: flex;
     align-items: flex-start;
@@ -3155,10 +3745,31 @@ button.itree-edit {
 @media (hover: none) {
   .itree-edit {
     opacity: 1;
+    // Área de toque decente para el lápiz (antes 22×22).
+    width: 40px;
+    height: 40px;
+  }
+
+  // feDropShadow por tarjeta se re-rasteriza en cada zoom: en táctil (gama
+  // media/baja) producía tirones. El borde de la tarjeta ya la separa del
+  // fondo; la sombra es prescindible ahí.
+  .itree-node .itree-card {
+    filter: none !important;
+  }
+
+  // En táctil no hay hover: la cámara de «Añadir imagen» se muestra siempre
+  // (es un botón pequeño en la esquina del retrato, ya no roba la selección).
+  .itree-node .itree-card-photo {
+    opacity: 0.92;
+  }
+
+  // Banda de toque más ancha para las líneas de relación editables.
+  .itree-can-edit .itree-edge__hit {
+    stroke-width: 26;
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 720px), (pointer: coarse) and (max-height: 500px) {
   // ── Top bar: a single compact row ──────────────────────────────
   .itree-fs__bar {
     flex-wrap: nowrap;
@@ -3173,8 +3784,24 @@ button.itree-edit {
   }
 
   .itree-fs__close {
-    width: 38px;
-    height: 38px;
+    width: 44px;
+    height: 44px;
+  }
+
+  // Mínimo táctil 44px también para engranaje y cierre de toasts.
+  .itree-fs__toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  .itree-toasts__close {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  // Filas del menú de aristas: altura de dedo.
+  .itree-menurow__main {
+    min-height: 44px;
   }
 
   // The helm joins the normal flow and flexes; the name ellipsises.
@@ -3187,8 +3814,8 @@ button.itree-edit {
     gap: 0.3rem;
 
     .itree-fs__navbtn {
-      width: 36px;
-      height: 36px;
+      width: 44px;
+      height: 44px;
     }
 
     .itree-fs__root {
@@ -3208,9 +3835,9 @@ button.itree-edit {
 
   // ── Search: a round icon that expands over the whole bar ───────
   .itree-fs__search {
-    flex: 0 0 38px;
-    width: 38px;
-    height: 38px;
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
 
     .itree-fs__search-icon {
       left: 50%;
@@ -3218,7 +3845,7 @@ button.itree-edit {
     }
 
     .itree-fs__search-input {
-      height: 38px;
+      height: 44px;
       padding: 0;
       font-size: 16px; // 16px: iOS stops auto-zooming the page on focus
       color: transparent;
@@ -3399,7 +4026,7 @@ button.itree-edit {
 
   // ── Stage furniture ────────────────────────────────────────────
   .itree-fs__zoom {
-    right: 10px;
+    right: calc(10px + env(safe-area-inset-right, 0px));
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     gap: 0.35rem;
 
@@ -3485,22 +4112,23 @@ button.itree-edit {
 }
 
 // Print — drop the chrome, show the tree
+// NOTA: la regla @page (apaisado) NO puede vivir aquí — este CSS se inyecta
+// en TODAS las páginas del sitio vía headContent() y giraría la impresión de
+// fichas y listados. mountShell inyecta un <style> con @page al abrir el
+// shell y lo retira al cerrarlo (ver improved-tree.js).
 @media print {
-  // Trees are wide: a landscape sheet uses the paper far better than the
-  // default portrait, which left the tree as a small band at the top.
-  @page {
-    size: landscape;
-    margin: 10mm;
-  }
-
   .itree-fs {
     position: static;
     color: #000;
     background: #fff;
   }
 
+  .itree-noprint,
   .itree-fs__bar,
   .itree-fs__zoom,
+  .itree-fs__crumbs,
+  .itree-fs__toast,
+  .itree-fs__loading,
   .itree-legend,
   .itree-fs__legend-pop,
   .itree-toast,

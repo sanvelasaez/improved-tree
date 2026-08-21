@@ -34,7 +34,18 @@
       "Bash(grep -c '\\\\$border-color' src/scss/improved-tree.scss)",
       "Bash(grep -n '#{\\\\$brass' src/scss/improved-tree.scss)",
       "Bash(xargs wc -l)",
-      "mcp__playwright__browser_tabs"
+      "mcp__playwright__browser_tabs",
+      "mcp__playwright__browser_fill_form",
+      "Bash(awk '{print $5, $9}')",
+      "PowerShell(wsl -l -v 2>&1 | Out-String; \"---\"; wsl --status 2>&1 | Out-String)",
+      "Bash(wsl *)",
+      "Bash(cd *)",
+      "mcp__playwright__browser_file_upload",
+      "mcp__playwright__browser_handle_dialog",
+      "WebFetch(domain:www.myheritage.com)",
+      "WebFetch(domain:blog.myheritage.com)",
+      "WebFetch(domain:thefhguide.com)",
+      "WebFetch(domain:education.myheritage.com)"
     ]
   },
   "enabledMcpjsonServers": [

@@ -8,7 +8,7 @@ import TreeRenderer from './TreeRenderer';
 import t from './i18n';
 import EditService from './edit/EditService';
 import ToastCenter from './edit/ToastCenter';
-import FormPopup from './edit/FormPopup';
+import FormPopup, { closeAllPopups } from './edit/FormPopup';
 import createOperations from './edit/operations';
 import createAdvancedEdit from './edit/advancedEdit';
 import { inlineFactEditor } from './edit/forms';
@@ -102,7 +102,19 @@ editService.addEventListener('op:settled', (event) => {
   } else if (result.status === 'auth-lost') {
     toastCenter.update(opId, { state: 'error', text: t('opAuthLost') });
   } else {
-    const message = result.message ? ` — ${result.message}` : '';
+    // "HTTP 500" no significa nada para el usuario: mensaje amable en el
+    // toast y el código técnico solo en la consola.
+    const raw = result.message || '';
+    let friendly = raw;
+    if (/^HTTP \d+$/.test(raw)) {
+      friendly = t('serverError');
+    } else if (raw === 'op-timeout') {
+      friendly = t('opTimeout');
+    }
+    if (friendly !== raw) {
+      window.console.error(`improved-tree: ${op.label || 'op'} → ${raw}`);
+    }
+    const message = friendly ? ` — ${friendly}` : '';
     toastCenter.update(opId, { state: 'error', text: `${label}${t('opError')}${message}` });
   }
 });
@@ -217,7 +229,10 @@ function downloadPng(svgString, width, height, filename) {
   const url = URL.createObjectURL(blob);
   const img = new Image();
   img.onload = () => {
-    const scale = 2;
+    // Los navegadores capan el canvas (~16k px de lado): un árbol grande a ×2
+    // fallaba EN SILENCIO (toBlob null). Escala adaptativa + aviso si aún así
+    // no sale.
+    const scale = Math.min(2, 16000 / Math.max(width, height, 1));
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
@@ -228,10 +243,15 @@ function downloadPng(svgString, width, height, filename) {
     canvas.toBlob((out) => {
       if (out) {
         triggerDownload(URL.createObjectURL(out), filename, true);
+      } else {
+        toastCenter.show({ id: 'itree-png-error', text: t('pngTooBig'), state: 'error' });
       }
     }, 'image/png');
   };
-  img.onerror = () => URL.revokeObjectURL(url);
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    toastCenter.show({ id: 'itree-png-error', text: t('pngTooBig'), state: 'error' });
+  };
   img.src = url;
 }
 
@@ -511,6 +531,34 @@ function mountShell(shellEl, options = {}) {
     document.body.appendChild(shellEl);
   }
 
+  // Reglas de impresión que solo valen mientras el árbol está en pantalla:
+  // hoja apaisada y ocultar el resto de la página (el overlay se monta sobre
+  // la ficha — sin esto se imprimen N páginas del tema antes del árbol).
+  // Viven en un <style> propio para no girar la impresión del resto del
+  // sitio: el bundle CSS es global (headContent) y @page no admite selector.
+  const printStyle = document.createElement('style');
+  printStyle.setAttribute('data-itree-print-style', '');
+  printStyle.textContent = '@media print {'
+    + '@page { size: landscape; margin: 10mm; }'
+    + 'body > :not(.itree-fs) { display: none !important; }'
+    + '}';
+  document.head.appendChild(printStyle);
+
+  // Fondo inerte mientras el shell está abierto: sin esto, Tab recorría los
+  // enlaces invisibles de la página de debajo antes de llegar al árbol.
+  // Popups y toasts se montan en <body> DESPUÉS, así que no les afecta.
+  const inerted = [];
+  [...document.body.children].forEach((sib) => {
+    if (sib !== shellEl && sib.tagName !== 'SCRIPT' && sib.tagName !== 'STYLE'
+      && !sib.classList.contains('itree-toasts')
+      && !sib.classList.contains('itree-form-popup')
+      && !sib.inert) {
+      // eslint-disable-next-line no-param-reassign
+      sib.inert = true;
+      inerted.push(sib);
+    }
+  });
+
   const graphUrl = shellEl.dataset.graphUrl || '';
   const svg = shellEl.querySelector('[data-itree-svg]');
 
@@ -575,15 +623,16 @@ function mountShell(shellEl, options = {}) {
   // there and let the "Details" pill open it on demand. Entering the mobile
   // layout later (rotate, resize, responsive devtools) closes it too —
   // otherwise the open side drawer morphs into a sheet covering the tree.
-  const mobileMq = window.matchMedia ? window.matchMedia('(max-width: 720px)') : null;
+  const mobileMq = window.matchMedia ? window.matchMedia('(max-width: 720px), (pointer: coarse) and (max-height: 500px)') : null;
   let panelUserCollapsed = !!(mobileMq && mobileMq.matches);
+  const onMobileMqChange = (e) => {
+    if (e.matches) {
+      panelUserCollapsed = true;
+      shellEl.classList.remove('itree-fs--panel-open');
+    }
+  };
   if (mobileMq && mobileMq.addEventListener) {
-    mobileMq.addEventListener('change', (e) => {
-      if (e.matches) {
-        panelUserCollapsed = true;
-        shellEl.classList.remove('itree-fs--panel-open');
-      }
-    });
+    mobileMq.addEventListener('change', onMobileMqChange);
   }
   let detailController = null;
   // Media of the current individual, feeding the lightbox viewer.
@@ -594,7 +643,11 @@ function mountShell(shellEl, options = {}) {
   // background (see edit/operations.js). Without an edit context (e.g. guest
   // sessions) no edit affordances are drawn at all. Created before the
   // inline fact editor below, which reuses operations.deleteFact.
-  const editContextUrl = shellEl.dataset.editContextUrl || '';
+  // Doble candado con el servidor: aunque un shell antiguo (o cacheado)
+  // trajera la URL, sin data-can-edit no se monta nada de edición.
+  const editContextUrl = shellEl.dataset.canEdit === '1'
+    ? (shellEl.dataset.editContextUrl || '')
+    : '';
   // Late-bound hooks break the operations ↔ advanced circular dependency:
   // operations only reads hooks.onCreateDetail at submit time.
   const editHooks = {};
@@ -714,12 +767,37 @@ function mountShell(shellEl, options = {}) {
     // Live check, not a snapshot: rotating the phone or resizing into/out of
     // the mobile layout changes the answer.
     isCompact: () => !!(mobileMq && mobileMq.matches),
+    // Altura tapada por el bottom sheet móvil: centerOnNode centra en el
+    // área visible en vez de esconder a la persona detrás del panel.
+    bottomInset: () => {
+      if (!(mobileMq && mobileMq.matches)) {
+        return 0;
+      }
+      if (!shellEl.classList.contains('itree-fs--panel-open') || !panel) {
+        return 0;
+      }
+      return panel.getBoundingClientRect().height;
+    },
     // A failed interactive load must be visible: one persistent error toast
     // (stable id: repeats replace it instead of stacking).
     onLoadError: () => {
       // Re-show, don't stack: dismiss any previous instance of this toast.
       toastCenter.dismiss('itree-graph-load-error');
       toastCenter.show({ id: 'itree-graph-load-error', text: t('graphLoadError'), state: 'error' });
+      // Salida accionable: sin el botón, el usuario tenía que asociar el
+      // fallo con el icono de refresco de la barra (nada evidente).
+      toastCenter.update('itree-graph-load-error', {
+        actions: [{
+          label: t('retry'),
+          onClick: (toastId) => {
+            toastCenter.dismiss(toastId);
+            TreeRenderer.clearGraphCache();
+            // Solo se ejecuta tras el montaje completo: loadGraph ya existe.
+            // eslint-disable-next-line no-use-before-define
+            loadGraph();
+          },
+        }],
+      });
     },
   });
 
@@ -894,8 +972,16 @@ function mountShell(shellEl, options = {}) {
     detailController = ('AbortController' in window) ? new AbortController() : null;
 
     const init = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+    let detailTimedOut = false;
     if (detailController) {
       init.signal = detailController.signal;
+      // Timeout propio: el abort de una nueva selección debe seguir siendo
+      // silencioso, pero el de tiempo agotado tiene que enseñar el error.
+      const ctrl = detailController;
+      window.setTimeout(() => {
+        detailTimedOut = true;
+        ctrl.abort();
+      }, 15000);
     }
 
     fetch(key, init)
@@ -915,10 +1001,17 @@ function mountShell(shellEl, options = {}) {
         }
       })
       .catch((error) => {
-        if (error.name === 'AbortError' || currentXref !== xref) {
+        if ((error.name === 'AbortError' && !detailTimedOut) || currentXref !== xref) {
           return;
         }
-        panelBody.innerHTML = `<p class="itree-panel__restricted">${escapeHtml(panelLabels(isEs).error)}</p>`;
+        // Mensaje + botón de reintento: un párrafo suelto era un callejón
+        // sin salida para quien no asocia el fallo con volver a tocar.
+        panelBody.innerHTML = `<p class="itree-panel__restricted">${escapeHtml(panelLabels(isEs).error)}</p>`
+          + `<button type="button" class="itree-panel__retry" data-itree-detail-retry>${escapeHtml(t('retry'))}</button>`;
+        const retryBtn = panelBody.querySelector('[data-itree-detail-retry]');
+        if (retryBtn) {
+          retryBtn.addEventListener('click', () => loadDetail(xref));
+        }
       });
   };
 
@@ -936,8 +1029,18 @@ function mountShell(shellEl, options = {}) {
     if (!mergedGraph) {
       return;
     }
+    // Con ahorro de datos o red 2G no se precalienta nada.
+    const conn = navigator.connection || {};
+    if (conn.saveData || /(^|-)2g$/.test(conn.effectiveType || '')) {
+      return;
+    }
+    // Antes: una petición por CADA nodo visible (cientos) contra una caché de
+    // 24 — la ola evacuaba lo que ella misma calentaba. Solo los 12 más
+    // cercanos en generaciones al seleccionado.
     mergedGraph.nodes
       .filter((n) => !n.phantom && n.id !== currentXref)
+      .sort((a, b) => Math.abs(a.generation || 0) - Math.abs(b.generation || 0))
+      .slice(0, 12)
       .forEach((n, i) => {
         prefetchTimers.push(window.setTimeout(() => {
           if (document.querySelector('.itree-form-popup')) {
@@ -951,7 +1054,7 @@ function mountShell(shellEl, options = {}) {
   // Single entry point for navigation, used by both an SVG node click and a
   // relative row in the panel. Re-roots the graph on a new person (async, the
   // old tree stays until the new one arrives) and loads their detail.
-  const selectIndividual = (xref, label) => {
+  const selectIndividual = (xref, label, opts = {}) => {
     if (!xref) {
       return;
     }
@@ -969,18 +1072,24 @@ function mountShell(shellEl, options = {}) {
       // The user is navigating: the pending warm-up wave is for the old
       // neighbourhood AND would queue in front of this person's requests.
       cancelPrefetch();
-      // Additive: expand around the new person; nobody already on screen is
-      // dropped. Guard the follow-up against a newer selection winning the race
-      // (fixes the "first tree loaded but second highlighted" glitch).
+      // El árbol NO se re-centra al seleccionar: la vista se queda donde
+      // está y la persona pulsada se ancla en pantalla (holdAnchor) aunque
+      // el grafo crezca. Solo centran el botón de centrar y la búsqueda
+      // (opts.center).
+      const anchorBefore = renderer.screenPointOf(xref);
       expandTo(xref).then(() => {
         if (currentXref !== xref) {
           return;
         }
         renderer.setSelectedXref(xref);
-        renderer.centerOnNode(xref);
+        if (opts.center) {
+          renderer.centerOnNode(xref);
+        } else {
+          renderer.holdAnchor(xref, anchorBefore);
+        }
         prefetchVisible();
       });
-    } else {
+    } else if (opts.center) {
       renderer.centerOnNode(xref);
     }
 
@@ -992,7 +1101,16 @@ function mountShell(shellEl, options = {}) {
       trail.push({ xref, label: label || xref });
       pos = trail.length - 1;
       try {
-        window.history.pushState({ itreeNav: true, pos }, '');
+        // Standalone: la barra de direcciones refleja a la persona visible —
+        // copiarla o guardarla en marcadores compartía siempre al root
+        // original. El overlay no toca la URL.
+        let navUrl;
+        if (!onClose && treeUrl) {
+          const u = new URL(treeUrl, window.location.origin);
+          u.searchParams.set('xref', xref);
+          navUrl = u.toString();
+        }
+        window.history.pushState({ itreeNav: true, pos }, '', navUrl);
       } catch (err) {
         // History unavailable; the in-bar controls still work off `trail`.
       }
@@ -1021,18 +1139,18 @@ function mountShell(shellEl, options = {}) {
   // person (expanding to them if needed). Debounced to group chained ops.
   let editRefreshTimer = null;
   let editRefreshTarget = null;
+  let editRefreshTopology = false;
 
   const runEditRefresh = () => {
     const view = renderer.captureView();
     const target = editRefreshTarget || currentXref;
+    const topology = editRefreshTopology;
     editRefreshTarget = null;
+    editRefreshTopology = false;
     TreeRenderer.clearGraphCache();
     DETAIL_CACHE.clear();
-    loadGraph().then((graph) => {
-      if (!graph) {
-        return;
-      }
-      renderer.restoreView(view);
+
+    const finish = () => {
       if (!target) {
         return;
       }
@@ -1042,6 +1160,53 @@ function mountShell(shellEl, options = {}) {
       } else {
         selectIndividual(target, null);
       }
+    };
+
+    if (topology || !mergedGraph) {
+      // Se quitaron o cambiaron vínculos/registros: el árbol acumulado ya no
+      // es fiable y toca regenerarlo (reordenar aquí es esperado).
+      loadGraph().then((graph) => {
+        if (!graph) {
+          return;
+        }
+        renderer.restoreView(view);
+        finish();
+      });
+      return;
+    }
+
+    // Refresco ESTABLE: editar una foto, un nombre o una fecha NO reordena
+    // el árbol. Se refrescan los datos de las tarjetas visibles y solo se
+    // AÑADE lo genuinamente nuevo (persona/relación recién creada) — la
+    // forma existente se conserva y la persona editada se ancla en pantalla.
+    renderer.fetchGraphData(graphUrl, paramsFor(target)).then((graph) => {
+      if (!graph) {
+        return;
+      }
+      const anchorBefore = renderer.screenPointOf(target);
+      const freshById = new Map(graph.nodes.map((n) => [n.id, n]));
+      mergedGraph.nodes.forEach((n) => {
+        const fresh = freshById.get(n.id);
+        if (fresh) {
+          Object.assign(n, {
+            label: fresh.label,
+            lifespan: fresh.lifespan,
+            thumbnail: fresh.thumbnail,
+            sex: fresh.sex,
+            pending: fresh.pending,
+            limited: fresh.limited,
+            canAddMedia: fresh.canAddMedia,
+            canComplete: fresh.canComplete,
+            add: fresh.add,
+            url: fresh.url,
+          });
+        }
+      });
+      mergeGraph(graph, target);
+      renderMerged(mergedGraph);
+      renderer.restoreView(view);
+      renderer.holdAnchor(target, anchorBefore);
+      finish();
     });
   };
 
@@ -1067,6 +1232,7 @@ function mountShell(shellEl, options = {}) {
     } else {
       editRefreshTarget = result.newXref || editRefreshTarget;
     }
+    editRefreshTopology = editRefreshTopology || !!op.topology || !!op.deletedXref;
     window.clearTimeout(editRefreshTimer);
     editRefreshTimer = window.setTimeout(runEditRefresh, 300);
   };
@@ -1139,6 +1305,9 @@ function mountShell(shellEl, options = {}) {
     if (!toastEl) {
       toastEl = document.createElement('div');
       toastEl.className = 'itree-toast';
+      // Live region: sin esto un lector de pantalla nunca oye la confirmación.
+      toastEl.setAttribute('role', 'status');
+      toastEl.setAttribute('aria-live', 'polite');
       stage.appendChild(toastEl);
     }
     toastEl.textContent = text;
@@ -1150,7 +1319,7 @@ function mountShell(shellEl, options = {}) {
       if (toastEl) {
         toastEl.classList.remove('itree-toast--show');
       }
-    }, 1600);
+    }, 3000);
   };
 
   const fallbackCopy = (text) => {
@@ -1211,10 +1380,17 @@ function mountShell(shellEl, options = {}) {
   // A small menu anchored at the click point inside the shell; every option
   // hands off to an operations flow. items = [{ label, danger?, run }].
   let treeMenuEl = null;
+  let treeMenuTrigger = null;
   const closeTreeMenu = () => {
     if (treeMenuEl) {
       treeMenuEl.remove();
       treeMenuEl = null;
+      // Devuelve el foco a quien abrió el menú (si sigue en el DOM): antes
+      // caía a <body> y el usuario de teclado quedaba perdido.
+      if (treeMenuTrigger && treeMenuTrigger.isConnected && treeMenuTrigger.focus) {
+        treeMenuTrigger.focus({ preventScroll: true });
+      }
+      treeMenuTrigger = null;
     }
   };
   const openTreeMenu = (heading, items, clientX, clientY) => {
@@ -1222,6 +1398,7 @@ function mountShell(shellEl, options = {}) {
     if (!items.length) {
       return;
     }
+    treeMenuTrigger = document.activeElement;
     const menu = document.createElement('div');
     const hasRows = items.some((it) => it.el);
     menu.className = hasRows ? 'itree-menu itree-menu--edit' : 'itree-menu';
@@ -1285,7 +1462,28 @@ function mountShell(shellEl, options = {}) {
     menu.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeTreeMenu();
+        return;
       }
+      // Patrón ARIA de menú: flechas y Home/End entre los controles.
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        return;
+      }
+      const focusables = [...menu.querySelectorAll('button')]
+        .filter((b) => !b.disabled && b.offsetParent !== null);
+      if (!focusables.length) {
+        return;
+      }
+      e.preventDefault();
+      const cur = focusables.indexOf(document.activeElement);
+      let next = 0;
+      if (e.key === 'ArrowDown') {
+        next = cur < focusables.length - 1 ? cur + 1 : 0;
+      } else if (e.key === 'ArrowUp') {
+        next = cur > 0 ? cur - 1 : focusables.length - 1;
+      } else if (e.key === 'End') {
+        next = focusables.length - 1;
+      }
+      focusables[next].focus({ preventScroll: true });
     });
     // Focus the menu itself, never its first control: programmatic focus on
     // a pencil painted it brass (:focus-visible) as if it were pre-selected.
@@ -1644,6 +1842,9 @@ function mountShell(shellEl, options = {}) {
   let searchController = null;
   let searchTimer = null;
   let searchActive = -1;
+  // Definido más abajo (bloque visualViewport); declarado aquí porque
+  // renderSearch lo invoca al mostrar resultados.
+  let onVvResize = null;
 
   const hideSearch = () => {
     if (searchResults) {
@@ -1653,10 +1854,32 @@ function mountShell(shellEl, options = {}) {
     searchActive = -1;
   };
 
-  const renderSearch = (items) => {
+  // Línea de contexto bajo cada resultado: lugar de nacimiento y padres — lo
+  // único que distingue a dos homónimos («José García (1900-1980)» ×2).
+  const searchContext = (p) => {
+    const bits = [];
+    if (p.birthPlace) {
+      bits.push(p.birthPlace);
+    }
+    if (Array.isArray(p.parents) && p.parents.length) {
+      let rel = t('childOfU');
+      if (p.sex === 'M') {
+        rel = t('childOfM');
+      } else if (p.sex === 'F') {
+        rel = t('childOfF');
+      }
+      bits.push(`${rel} ${p.parents.join(` ${t('andJoin')} `)}`);
+    }
+    return bits.join(' · ');
+  };
+
+  const renderSearch = (payload) => {
     if (!searchResults) {
       return;
     }
+    // Acepta el formato nuevo {results, hasMore} y el antiguo (array plano).
+    const items = Array.isArray(payload) ? payload : (payload && payload.results) || [];
+    const hasMore = !Array.isArray(payload) && !!(payload && payload.hasMore);
     if (!items.length) {
       const none = isEs ? 'Sin resultados' : 'No results';
       searchResults.innerHTML = `<div class="itree-sr__empty">${escapeHtml(none)}</div>`;
@@ -1667,9 +1890,29 @@ function mountShell(shellEl, options = {}) {
     items.forEach((p, i) => {
       const life = p.lifespan ? `<span class="itree-sr__life">${escapeHtml(p.lifespan)}</span>` : '';
       const dot = `<i class="itree-sr__dot itree-sr__dot--${sexKey(p.sex)}" aria-hidden="true"></i>`;
-      html += `<button type="button" class="itree-sr" role="option" data-xref="${escapeHtml(p.xref)}" data-label="${escapeHtml(p.name)}" data-idx="${i}">${dot}<span class="itree-sr__name">${escapeHtml(p.name)}</span>${life}</button>`;
+      const ctxText = searchContext(p);
+      const ctx = ctxText ? `<span class="itree-sr__ctx">${escapeHtml(ctxText)}</span>` : '';
+      html += `<button type="button" class="itree-sr" role="option" id="itree-sr-${i}" data-xref="${escapeHtml(p.xref)}" data-label="${escapeHtml(p.name)}" data-idx="${i}">${dot}<span class="itree-sr__name">${escapeHtml(p.name)}</span>${life}${ctx}</button>`;
     });
+    if (hasMore) {
+      html += `<div class="itree-sr__more">${escapeHtml(t('searchMoreHint'))}</div>`;
+    }
     searchResults.innerHTML = html;
+    searchResults.hidden = false;
+    searchActive = -1;
+    if (onVvResize) {
+      onVvResize();
+    }
+  };
+
+  // Estado transitorio del desplegable («Buscando…» / error). Un fallo del
+  // servidor NUNCA debe pintarse como «Sin resultados»: la usuaria concluiría
+  // que esa persona no está en el árbol.
+  const showSearchNotice = (text) => {
+    if (!searchResults) {
+      return;
+    }
+    searchResults.innerHTML = `<div class="itree-sr__empty">${escapeHtml(text)}</div>`;
     searchResults.hidden = false;
     searchActive = -1;
   };
@@ -1688,25 +1931,60 @@ function mountShell(shellEl, options = {}) {
     if (searchController) {
       init.signal = searchController.signal;
     }
+    showSearchNotice(t('searching'));
     fetch(url.toString(), init)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((items) => renderSearch(Array.isArray(items) ? items : []))
+      .then((r) => {
+        if (!r.ok) {
+          throw new Error(`HTTP ${r.status}`);
+        }
+        return r.json();
+      })
+      .then((payload) => renderSearch(payload))
       .catch((err) => {
         if (err.name !== 'AbortError') {
-          hideSearch();
+          showSearchNotice(t('searchFailed'));
         }
       });
   };
 
   const pickSearch = (xref, label) => {
-    selectIndividual(xref, label);
+    selectIndividual(xref, label, { center: true });
     if (searchInput) {
       searchInput.value = '';
     }
     hideSearch();
   };
 
+  // El teclado virtual no encoge dvh: capar la lista de resultados a la
+  // parte realmente visible mientras se escribe.
+  if (searchInput && searchResults && window.visualViewport) {
+    onVvResize = () => {
+      if (searchResults.hidden) {
+        searchResults.style.maxHeight = '';
+        return;
+      }
+      const { top } = searchResults.getBoundingClientRect();
+      searchResults.style.maxHeight = `${Math.max(120, window.visualViewport.height - top - 12)}px`;
+    };
+    window.visualViewport.addEventListener('resize', onVvResize);
+  }
+
   if (searchInput) {
+    // Patrón combobox: sin esto un lector de pantalla no oía ni que hay
+    // resultados ni cuál está resaltado con las flechas.
+    searchInput.setAttribute('role', 'combobox');
+    searchInput.setAttribute('aria-expanded', 'false');
+    searchInput.setAttribute('aria-autocomplete', 'list');
+    if (searchResults) {
+      if (!searchResults.id) {
+        searchResults.id = 'itree-search-listbox';
+      }
+      searchInput.setAttribute('aria-controls', searchResults.id);
+      const srObserver = new MutationObserver(() => {
+        searchInput.setAttribute('aria-expanded', searchResults.hidden ? 'false' : 'true');
+      });
+      srObserver.observe(searchResults, { attributes: true, attributeFilter: ['hidden'] });
+    }
     searchInput.addEventListener('input', () => {
       const term = searchInput.value.trim();
       if (searchTimer) {
@@ -1750,6 +2028,13 @@ function mountShell(shellEl, options = {}) {
         return;
       }
       opts.forEach((el, i) => el.classList.toggle('itree-sr--active', i === searchActive));
+      if (searchInput) {
+        if (searchActive >= 0 && opts[searchActive]) {
+          searchInput.setAttribute('aria-activedescendant', opts[searchActive].id);
+        } else {
+          searchInput.removeAttribute('aria-activedescendant');
+        }
+      }
     });
   }
 
@@ -1783,6 +2068,77 @@ function mountShell(shellEl, options = {}) {
     });
   }
 
+  // ── Control «Generaciones» de la barra ──────────────────────────
+  // Cara visible del nivel de parentesco: slider 1..5+ y «Mostrar primos».
+  // Los selects antiguos del panel de opciones quedan ocultos como almacén:
+  // este control los escribe y dispara su change (recarga + preferencias).
+  const gensWrap = shellEl.querySelector('[data-itree-gens]');
+  const gensToggle = shellEl.querySelector('[data-itree-gens-toggle]');
+  const gensPop = shellEl.querySelector('[data-itree-gens-pop]');
+  const gensValue = shellEl.querySelector('[data-itree-gens-value]');
+  const gensRange = shellEl.querySelector('[data-itree-gens-range]');
+  const gensSib = shellEl.querySelector('[data-itree-gens-sib]');
+
+  const gensFromLevel = () => {
+    const lvl = parseInt(linkLevel.value, 10) || 0;
+    return (lvl >= 1 && lvl <= 4) ? lvl : 5;
+  };
+  const syncGensUi = () => {
+    if (!gensWrap) {
+      return;
+    }
+    const v = gensFromLevel();
+    if (gensRange) {
+      gensRange.value = String(v);
+    }
+    if (gensValue) {
+      gensValue.textContent = v >= 5 ? '5+' : String(v);
+    }
+    if (gensSib) {
+      gensSib.checked = includeSiblings.checked;
+    }
+  };
+  const closeGens = () => {
+    if (gensPop && !gensPop.hidden) {
+      gensPop.hidden = true;
+      gensToggle.setAttribute('aria-expanded', 'false');
+      return true;
+    }
+    return false;
+  };
+  if (gensWrap && gensToggle && gensPop) {
+    gensToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = gensPop.hidden;
+      gensPop.hidden = !open;
+      gensToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    const gensCloseBtn = shellEl.querySelector('[data-itree-gens-close]');
+    if (gensCloseBtn) {
+      gensCloseBtn.addEventListener('click', () => closeGens());
+    }
+    if (gensRange) {
+      gensRange.addEventListener('input', () => {
+        const v = parseInt(gensRange.value, 10) || 4;
+        if (gensValue) {
+          gensValue.textContent = v >= 5 ? '5+' : String(v);
+        }
+      });
+      gensRange.addEventListener('change', () => {
+        const v = parseInt(gensRange.value, 10) || 4;
+        linkLevel.value = String(v >= 5 ? 6 : v);
+        linkLevel.dispatchEvent(new Event('change', { bubbles: true }));
+        syncGensUi();
+      });
+    }
+    if (gensSib) {
+      gensSib.addEventListener('change', () => {
+        includeSiblings.checked = gensSib.checked;
+        includeSiblings.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+  }
+
   const optionsWrap = shellEl.querySelector('[data-itree-options]');
   const onDocClick = (e) => {
     if (searchWrap && !searchWrap.contains(e.target)) {
@@ -1790,6 +2146,9 @@ function mountShell(shellEl, options = {}) {
     }
     if (legendWrap && !legendWrap.contains(e.target)) {
       closeLegend();
+    }
+    if (gensWrap && !gensWrap.contains(e.target)) {
+      closeGens();
     }
     if (optionsWrap && !optionsWrap.contains(e.target)
         && shellEl.classList.contains('itree-fs--options-open')) {
@@ -1940,12 +2299,19 @@ function mountShell(shellEl, options = {}) {
     }
   };
 
+  let lightboxTrigger = null;
   const openLightbox = (i) => {
+    lightboxTrigger = document.activeElement;
     if (!lightbox || !currentMedia.length) {
       return;
     }
     lightbox.hidden = false;
     showMedia(i);
+    // aria-modal=true sin mover el foco dejaba al lector de pantalla
+    // «fuera» de un diálogo que decía ser modal.
+    if (lightboxCloseBtn) {
+      lightboxCloseBtn.focus({ preventScroll: true });
+    }
   };
 
   const closeLightbox = () => {
@@ -1954,6 +2320,10 @@ function mountShell(shellEl, options = {}) {
     }
     lightbox.hidden = true;
     lightboxImg.src = '';
+    if (lightboxTrigger && lightboxTrigger.isConnected && lightboxTrigger.focus) {
+      lightboxTrigger.focus({ preventScroll: true });
+    }
+    lightboxTrigger = null;
   };
 
   if (lightboxCloseBtn) {
@@ -2052,6 +2422,7 @@ function mountShell(shellEl, options = {}) {
   includeSiblings.addEventListener('change', loadGraph);
   showPhotos.addEventListener('change', loadGraph);
 
+  let onFsChange = null;
   if (fullscreenBtn) {
     // The data attribute sits on the <svg>; 'd' only means something on the
     // <path> inside it — selecting the svg made the icon swap a silent no-op.
@@ -2065,43 +2436,56 @@ function mountShell(shellEl, options = {}) {
         shellEl.requestFullscreen();
       }
     });
-    document.addEventListener('fullscreenchange', () => {
+    onFsChange = () => {
       if (fsIcon) {
         fsIcon.setAttribute('d', document.fullscreenElement ? exitPath : enterPath);
       }
-    });
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
   }
   zoomInBtn.addEventListener('click', () => renderer.zoomIn());
   zoomOutBtn.addEventListener('click', () => renderer.zoomOut());
   if (centerBtn) {
-    centerBtn.addEventListener('click', () => {
-      if (renderer.lastPositions && renderer.lastPositions[currentXref]) {
-        renderer.centerOnNode(currentXref);
-      } else {
-        renderer.centerOnRoot();
-      }
-    });
+    // Re-encuadre completo, no solo centrado: tras perderse haciendo zoom o
+    // tras un resize, este botón devuelve una vista legible de golpe.
+    centerBtn.addEventListener('click', () => renderer.refit(currentXref));
   }
 
   const rootName = () => (rootLabelEl ? rootLabelEl.textContent : '') || 'arbol';
-  if (exportSvgBtn) {
-    exportSvgBtn.addEventListener('click', () => {
-      const out = renderer.buildExportSvg(moduleCss());
-      if (out) {
-        downloadSvg(out.svg, `${safeFilename(rootName())}.svg`);
+  // buildExportSvg ahora incrusta las fotos (async): toast de progreso
+  // mientras prepara, y las descargas salen con retratos de verdad.
+  const runExport = (kind) => {
+    const pending = renderer.buildExportSvg(moduleCss());
+    if (!pending) {
+      return;
+    }
+    toastCenter.show({ id: 'itree-export', text: t('preparingImage'), state: 'loading' });
+    pending.then((out) => {
+      toastCenter.dismiss('itree-export');
+      if (!out) {
+        return;
       }
-    });
-  }
-  if (exportPngBtn) {
-    exportPngBtn.addEventListener('click', () => {
-      const out = renderer.buildExportSvg(moduleCss());
-      if (out) {
+      if (kind === 'svg') {
+        downloadSvg(out.svg, `${safeFilename(rootName())}.svg`);
+      } else {
         downloadPng(out.svg, out.width, out.height, `${safeFilename(rootName())}.png`);
       }
     });
+  };
+  if (exportSvgBtn) {
+    exportSvgBtn.addEventListener('click', () => runExport('svg'));
+  }
+  if (exportPngBtn) {
+    exportPngBtn.addEventListener('click', () => runExport('png'));
   }
   if (printBtn) {
     printBtn.addEventListener('click', () => {
+      // Un árbol grande impreso en UNA hoja sale como confeti: avisar antes.
+      const total = mergedGraph && mergedGraph.nodes ? mergedGraph.nodes.length : 0;
+      // eslint-disable-next-line no-alert
+      if (total > 60 && !window.confirm(t('printBigTree'))) {
+        return;
+      }
       renderer.centerOnRoot();
       window.print();
     });
@@ -2137,16 +2521,36 @@ function mountShell(shellEl, options = {}) {
     if (e.key !== 'Escape') {
       return;
     }
+    // El coachmark de bienvenida se cierra con Escape sin tocar nada más.
+    // (Solo se ejecuta tras el montaje completo: la const ya está definida.)
+    // eslint-disable-next-line no-use-before-define
+    if (dismissOnboarding()) {
+      return;
+    }
     if (shellEl.classList.contains('itree-fs--options-open')) {
       shellEl.classList.remove('itree-fs--options-open');
       toggleBtn.setAttribute('aria-expanded', 'false');
       return;
     }
+    // Cascada: Escape cierra lo abierto (leyenda, resultados de búsqueda)
+    // ANTES de cerrar el shell — pulsarlo «para cerrar ese cuadrito» expulsaba
+    // del árbol entero.
+    if (closeGens()) {
+      return;
+    }
+    if (legendPop && !legendPop.hidden) {
+      closeLegend();
+      return;
+    }
+    if (searchResults && !searchResults.hidden) {
+      hideSearch();
+      return;
+    }
     if (onClose) {
       doClose();
-    } else {
-      closeBtn.click();
     }
+    // Página standalone: Escape ya no navega fuera — perder todo el recorrido
+    // por un Escape de más era destructivo; la X sigue disponible.
   };
   document.addEventListener('keydown', onKeydown);
 
@@ -2167,6 +2571,252 @@ function mountShell(shellEl, options = {}) {
   pos = 0;
 
   updateLevelControlsVisibility();
+
+  // ── Preferencias del usuario persistidas (por árbol) ────────────
+  // Sin esto, cada visita volvía a los valores de fábrica: fotos, nivel de
+  // familia y generaciones se reconfiguraban a mano una y otra vez.
+  const PREFS_KEY = `itree:prefs:${shellEl.dataset.treeUrl || 'tree'}`;
+  const savePrefs = () => {
+    try {
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify({
+        level: linkLevel.value,
+        anc: ancestorDepth.value,
+        desc: descendantDepth.value,
+        sib: includeSiblings.checked,
+        photos: showPhotos.checked,
+        scale: renderer.config.fontScale || 1,
+      }));
+    } catch (err) {
+      // Sin almacenamiento: la sesión funciona igual, solo no se recuerda.
+    }
+  };
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(PREFS_KEY) || 'null');
+    if (saved) {
+      if (saved.level !== undefined) {
+        linkLevel.value = String(saved.level);
+      }
+      if (saved.anc !== undefined) {
+        ancestorDepth.value = String(saved.anc);
+      }
+      if (saved.desc !== undefined) {
+        descendantDepth.value = String(saved.desc);
+      }
+      if (saved.sib !== undefined) {
+        includeSiblings.checked = !!saved.sib;
+      }
+      if (saved.photos !== undefined) {
+        showPhotos.checked = !!saved.photos;
+      }
+      if (saved.scale !== undefined) {
+        // eslint-disable-next-line no-use-before-define
+        applyFontScale(Number(saved.scale) || 1);
+      }
+      updateLevelControlsVisibility();
+    }
+  } catch (err) {
+    // JSON corrupto o storage bloqueado: valores por defecto.
+  }
+  [linkLevel, ancestorDepth, descendantDepth, includeSiblings, showPhotos].forEach((control) => {
+    control.addEventListener('change', savePrefs);
+  });
+  // El chip «Generaciones» refleja lo restaurado de localStorage.
+  syncGensUi();
+
+  // ── Tamaño del texto (A / A+ / A++) ─────────────────
+  // Agranda la letra de las tarjetas sin perder contexto (no es zoom): para
+  // baja visión el zoom obliga a desplazarse muchísimo más.
+  const fontScaleWrap = shellEl.querySelector('[data-itree-fontscale]');
+  const applyFontScale = (factor) => {
+    renderer.setFontScale(factor);
+    if (fontScaleWrap) {
+      fontScaleWrap.querySelectorAll('button[data-scale]').forEach((b) => {
+        b.setAttribute('aria-pressed', Number(b.dataset.scale) === renderer.config.fontScale ? 'true' : 'false');
+      });
+    }
+  };
+  if (fontScaleWrap) {
+    fontScaleWrap.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-scale]');
+      if (!btn) {
+        return;
+      }
+      applyFontScale(Number(btn.dataset.scale));
+      savePrefs();
+    });
+  }
+
+  // ── Tutorial guiado de primera visita ───────────────────────
+  // Paso a paso por cada función básica (mover, zoom, personas, búsqueda,
+  // leyenda y — para editores — edición), resaltando el control real del que
+  // habla cada paso. «Saltar tutorial» siempre visible; se enseña una vez por
+  // navegador y puede reabrirse desde Opciones («Ver el tutorial»).
+  const ONBOARD_KEY = 'itree:onboarded';
+  let onboardEl = null;
+  let tutorialTarget = null;
+
+  const TUT_ICON = 'viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor"'
+    + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+
+  const clearTutorialTarget = () => {
+    if (tutorialTarget) {
+      tutorialTarget.classList.remove('itree-tutorial-glow');
+      tutorialTarget = null;
+    }
+  };
+
+  const dismissOnboarding = () => {
+    if (!onboardEl) {
+      return false;
+    }
+    clearTutorialTarget();
+    onboardEl.remove();
+    onboardEl = null;
+    try {
+      window.localStorage.setItem(ONBOARD_KEY, '1');
+    } catch (err) {
+      // Almacenamiento no disponible: se volverá a mostrar, sin más.
+    }
+    return true;
+  };
+
+  const tutorialSteps = () => {
+    const compact = !!(mobileMq && mobileMq.matches);
+    const steps = [
+      {
+        icon: `<svg ${TUT_ICON}><path d="M12 4v16M4 12h16"></path><path d="M9.5 6.5L12 4l2.5 2.5M9.5 17.5L12 20l2.5-2.5M6.5 9.5L4 12l2.5 2.5M17.5 9.5L20 12l-2.5 2.5"></path></svg>`,
+        title: t('tutMoveTitle'),
+        text: t('tutMoveText'),
+        target: null,
+      },
+      {
+        icon: `<svg ${TUT_ICON}><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4.3-4.3M11 8.5v5M8.5 11h5"></path></svg>`,
+        title: t('tutZoomTitle'),
+        text: t('tutZoomText'),
+        target: '.itree-fs__zoom',
+      },
+      {
+        icon: `<svg ${TUT_ICON}><circle cx="12" cy="8" r="3.4"></circle><path d="M5.5 20a6.5 6.5 0 0 1 13 0"></path></svg>`,
+        title: t('tutTapTitle'),
+        text: compact ? t('tutTapTextMobile') : t('tutTapText'),
+        target: null,
+      },
+      {
+        icon: `<svg ${TUT_ICON}><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4.3-4.3"></path></svg>`,
+        title: t('tutSearchTitle'),
+        text: t('tutSearchText'),
+        target: '[data-itree-search]',
+      },
+      {
+        icon: `<svg ${TUT_ICON}><rect x="4" y="5" width="6" height="6" rx="1.5"></rect><path d="M13 8h7M4 16h7M14.5 14.5l4 4M18.5 14.5l-4 4"></path></svg>`,
+        title: t('tutLegendTitle'),
+        text: compact ? t('tutLegendTextMobile') : t('tutLegendText'),
+        target: null,
+      },
+    ];
+    if (shellEl.dataset.canEdit === '1') {
+      steps.push({
+        icon: `<svg ${TUT_ICON}><circle cx="12" cy="12" r="9"></circle><path d="M12 8v8M8 12h8"></path></svg>`,
+        title: t('tutEditTitle'),
+        text: t('tutEditText'),
+        target: null,
+      });
+    }
+    return steps;
+  };
+
+  const startTutorial = () => {
+    if (onboardEl) {
+      return;
+    }
+    const stage = shellEl.querySelector('.itree-fs__stage');
+    if (!stage) {
+      return;
+    }
+    const steps = tutorialSteps();
+    let step = 0;
+
+    onboardEl = document.createElement('div');
+    onboardEl.className = 'itree-onboard itree-noprint';
+    onboardEl.setAttribute('role', 'dialog');
+    onboardEl.setAttribute('aria-modal', 'false');
+    onboardEl.setAttribute('aria-label', t('onboardTitle'));
+    stage.appendChild(onboardEl);
+
+    const paintStep = () => {
+      clearTutorialTarget();
+      const s = steps[step];
+      const last = step === steps.length - 1;
+      const dots = steps
+        .map((x, i) => `<i class="itree-onboard__dot${i === step ? ' itree-onboard__dot--on' : ''}"></i>`)
+        .join('');
+      onboardEl.innerHTML = '<div class="itree-onboard__card">'
+        + `<p class="itree-onboard__eyebrow">${escapeHtml(t('onboardTitle'))} · ${step + 1}/${steps.length}</p>`
+        + `<div class="itree-onboard__row itree-onboard__row--head">${s.icon}<h2 class="itree-onboard__title">${escapeHtml(s.title)}</h2></div>`
+        + `<p class="itree-onboard__text">${escapeHtml(s.text)}</p>`
+        + `<div class="itree-onboard__dots" aria-hidden="true">${dots}</div>`
+        + '<div class="itree-onboard__footer">'
+        + `<button type="button" class="itree-onboard__skip" data-itree-tut-skip>${escapeHtml(t('tutSkip'))}</button>${
+          step > 0 ? `<button type="button" class="itree-onboard__skip" data-itree-tut-back>${escapeHtml(t('tutBack'))}</button>` : ''
+        }<button type="button" class="itree-onboard__btn" data-itree-tut-next>${escapeHtml(last ? t('tutDone') : t('tutNext'))}</button>`
+        + '</div></div>';
+      // Resalta el control real del que habla el paso, si está visible en
+      // este layout (la lupa colapsada del móvil también cuenta).
+      if (s.target) {
+        const target = shellEl.querySelector(s.target);
+        if (target && target.offsetParent !== null) {
+          target.classList.add('itree-tutorial-glow');
+          tutorialTarget = target;
+        }
+      }
+      const nextBtn = onboardEl.querySelector('[data-itree-tut-next]');
+      nextBtn.addEventListener('click', () => {
+        if (step === steps.length - 1) {
+          dismissOnboarding();
+          return;
+        }
+        step += 1;
+        paintStep();
+      });
+      onboardEl.querySelector('[data-itree-tut-skip]').addEventListener('click', dismissOnboarding);
+      const tutBackBtn = onboardEl.querySelector('[data-itree-tut-back]');
+      if (tutBackBtn) {
+        tutBackBtn.addEventListener('click', () => {
+          step -= 1;
+          paintStep();
+        });
+      }
+      nextBtn.focus({ preventScroll: true });
+    };
+    paintStep();
+  };
+
+  const maybeShowOnboarding = () => {
+    let seen = null;
+    try {
+      seen = window.localStorage.getItem(ONBOARD_KEY);
+    } catch (err) {
+      seen = '1';
+    }
+    if (seen === '1') {
+      return;
+    }
+    startTutorial();
+  };
+
+  // Botón «Ver el tutorial» del panel de opciones: repasarlo no exige
+  // borrar el almacenamiento del navegador.
+  const tutorialBtn = shellEl.querySelector('[data-itree-tutorial]');
+  if (tutorialBtn) {
+    tutorialBtn.addEventListener('click', () => {
+      shellEl.classList.remove('itree-fs--options-open');
+      if (toggleBtn) {
+        toggleBtn.setAttribute('aria-expanded', 'false');
+      }
+      startTutorial();
+    });
+  }
+
   const ready = loadGraph();
   // Once the graph is up, select the root: highlights it, loads its detail and
   // opens the panel (currentXref already equals rootXref, so no graph reload).
@@ -2175,14 +2825,24 @@ function mountShell(shellEl, options = {}) {
     // selection centers on it — the first view is the root's neighbourhood,
     // not the whole tree shrunk to confetti.
     renderer.ensureReadableZoom();
-    selectIndividual(rootXref, '');
+    // Primera carga: sí centra (es el encuadre inicial).
+    selectIndividual(rootXref, '', { center: true });
+    renderer.centerOnNode(rootXref);
     prefetchVisible();
   });
   if (options.onReady) {
     ready.then(options.onReady);
   }
+  // Coachmark de primera visita: nadie explicaba que se puede arrastrar,
+  // ampliar o tocar. Solo una vez por navegador (localStorage).
+  ready.then(() => maybeShowOnboarding());
 
   return () => {
+    printStyle.remove();
+    inerted.forEach((sib) => {
+      // eslint-disable-next-line no-param-reassign
+      sib.inert = false;
+    });
     document.removeEventListener('keydown', onKeydown);
     document.removeEventListener('click', onDocClick);
     // editService is a page-lifetime singleton: detach this shell's (and its
@@ -2197,6 +2857,19 @@ function mountShell(shellEl, options = {}) {
     if (canHistory) {
       window.removeEventListener('popstate', onNavPop);
     }
+    // Los popups viven en <body>: si el shell muere con uno abierto (Atrás
+    // del navegador), quedaba un formulario huérfano sobre la página normal.
+    closeAllPopups();
+    if (onFsChange) {
+      document.removeEventListener('fullscreenchange', onFsChange);
+    }
+    if (mobileMq && mobileMq.removeEventListener) {
+      mobileMq.removeEventListener('change', onMobileMqChange);
+    }
+    if (window.visualViewport && onVvResize) {
+      window.visualViewport.removeEventListener('resize', onVvResize);
+    }
+    renderer.dispose();
   };
 }
 
@@ -2229,7 +2902,7 @@ function buildSkeleton(onCancel) {
   el.setAttribute('aria-busy', 'true');
   el.innerHTML = ''
     + '<header class="itree-fs__bar">'
-    + '<button type="button" class="itree-fs__close" data-itree-skeleton-close aria-label="close">'
+    + `<button type="button" class="itree-fs__close" data-itree-skeleton-close aria-label="${isEs ? 'cerrar' : 'close'}">`
     + '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>'
     + '</button>'
     + '<div class="itree-fs__id">'
@@ -2371,6 +3044,13 @@ function openModal(url, fallbackHref) {
   const init = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
   if (controller) {
     init.signal = controller.signal;
+    // Tope de espera: sin él, un servidor colgado dejaba el esqueleto
+    // «Cargando árbol…» girando para siempre. El catch navega al fallback.
+    window.setTimeout(() => {
+      if (!cancelled && !teardownReal) {
+        controller.abort();
+      }
+    }, 20000);
   }
 
   fetch(url, init)

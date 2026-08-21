@@ -37,6 +37,23 @@ document.addEventListener('fullscreenchange', () => {
   });
 });
 
+// Aviso nativo del navegador antes de abandonar la página con un formulario
+// a medio escribir (Atrás, recarga, cierre de pestaña).
+window.addEventListener('beforeunload', (e) => {
+  const dirty = openStack.some((p) => p.isDirtyCheck && p.isDirtyCheck());
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+// Cierra todas las instancias abiertas. Lo llama el teardown del shell: los
+// popups se montan en <body>, así que desmontar el árbol sin esto dejaba un
+// formulario huérfano flotando sobre la página normal de webtrees.
+export function closeAllPopups() {
+  [...openStack].forEach((p) => p.close());
+}
+
 export default class FormPopup {
   constructor() {
     this.backdrop = null;
@@ -60,7 +77,7 @@ export default class FormPopup {
    * wide: broader dialog for the multi-tab advanced editor.
    */
   open({
-    title, content, onRequestClose = null, wide = false,
+    title, content, onRequestClose = null, wide = false, isDirty = null,
   }) {
     if (this.isOpen()) {
       // Replace content in place: keep the stack position and the original
@@ -73,6 +90,9 @@ export default class FormPopup {
       openStack.push(this);
     }
     this.onRequestClose = onRequestClose;
+    // Consulta de «sucio» sin efectos (el beforeunload global la usa; a
+    // diferencia de onRequestClose nunca abre un confirm).
+    this.isDirtyCheck = isDirty;
 
     this.backdrop = document.createElement('div');
     this.backdrop.className = 'itree-form-popup';
@@ -208,6 +228,7 @@ export default class FormPopup {
     this.backdrop = null;
     this.dialog = null;
     this.onRequestClose = null;
+    this.isDirtyCheck = null;
     this.trigger = null;
   }
 

@@ -283,6 +283,34 @@ export default function createOperations({
     });
   }
 
+  // El formulario queda en «Guardando…» hasta conocer el resultado del POST:
+  // antes se cerraba ANTES de enviar y un fallo perdía todo lo tecleado. En
+  // error, los valores siguen en pantalla y el mensaje aparece inline.
+  function submitKeepingForm(form, op) {
+    form.setBusy(true);
+    return editService.submit(op).then((result) => {
+      if (result.status === 'accepted' || result.status === 'pending') {
+        popup.close();
+        return result;
+      }
+      form.setBusy(false);
+      let msg = result.message || '';
+      if (/^HTTP \d+$/.test(msg)) {
+        msg = t('serverError');
+      } else if (msg === 'op-timeout') {
+        msg = t('opTimeout');
+      } else if (result.status === 'csrf') {
+        msg = t('opCsrf');
+      } else if (result.status === 'auth-lost') {
+        msg = t('opAuthLost');
+      } else if (msg === '') {
+        msg = t('opError');
+      }
+      form.showError(msg);
+      return result;
+    });
+  }
+
   function wireCreateSubmit(form, plan) {
     // Fallback for engines without SubmitEvent.submitter: the detail button
     // flags itself just before the submit event it triggers.
@@ -319,7 +347,6 @@ export default function createOperations({
         ...buildIndi(values),
         ...(plan.withMarriage ? buildFam(values) : {}),
       };
-      popup.close();
       const op = {
         label: plan.opLabel,
         url,
@@ -338,7 +365,7 @@ export default function createOperations({
           op.createToken = hooks.onCreateDetail(op.personLabel);
         }
       }
-      editService.submit(op);
+      submitKeepingForm(form, op);
     });
   }
 
@@ -408,8 +435,7 @@ export default function createOperations({
         form.showError(t('linkNoFamily'));
         return;
       }
-      popup.close();
-      editService.submit({
+      submitKeepingForm(form, {
         label: title,
         url: submit.url,
         fields: submit.fields,
@@ -437,6 +463,7 @@ export default function createOperations({
         title: plan.title,
         content: form.el,
         onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
+        isDirty: () => form.isDirty(),
       });
       return;
     }
@@ -453,20 +480,28 @@ export default function createOperations({
     });
   }
 
+  // Sello por apertura: el popup es COMPARTIDO, y «popup.isOpen()» solo no
+  // distingue de quién es — cerrar el «Cargando…» de A y abrir B antes de que
+  // resolviera el fetch de A pintaba el formulario de A dentro del popup de B.
+  let ctxSeq = 0;
+
   async function loadContext(title, xref) {
+    ctxSeq += 1;
+    const mySeq = ctxSeq;
     popup.open({ title, content: messageContent(t('loading')) });
     let ctx = null;
     try {
       ctx = await editService.fetchEditContext(editContextUrl, xref);
     } catch (err) {
-      if (popup.isOpen()) {
+      if (mySeq === ctxSeq && popup.isOpen()) {
         showMessage(title, t('ctxError'));
       }
       return null;
     }
     // Closing the "loading" popup is a cancel: the resolved fetch must not
-    // resurrect the form (nor leave an orphan overlay).
-    if (!popup.isOpen()) {
+    // resurrect the form (nor leave an orphan overlay). El sello descarta
+    // además respuestas de un flujo YA sustituido por otro.
+    if (mySeq !== ctxSeq || !popup.isOpen()) {
       return null;
     }
     if (!ctx || ctx.canEdit === false) {
@@ -514,10 +549,12 @@ export default function createOperations({
    * resolving and the right message on failure. Returns { ctx, family }|null.
    */
   async function loadFamilyContext(title, anchors, famId) {
+    ctxSeq += 1;
+    const mySeq = ctxSeq;
     popup.open({ title, content: messageContent(t('loading')) });
     const resolved = await resolveFamilyCore(anchors, famId);
     // Same cancel semantics as loadContext: user closed while resolving.
-    if (!popup.isOpen()) {
+    if (mySeq !== ctxSeq || !popup.isOpen()) {
       return null;
     }
     if (resolved.error) {
@@ -549,6 +586,10 @@ export default function createOperations({
       opLabel: title,
       affected: [ctx.xref],
       withMarriage: false,
+      // Con ambos padres ya registrados, el flujo pide confirmación previa
+      // (ver addRelative): un párrafo dentro del formulario no bastaba para
+      // evitar padres duplicados por despiste.
+      secondFamily: ctx.famc.length > 0,
       formOpts: {
         fixedSex: sex,
         surname: kind === 'father' ? ctx.names.surname : '',
@@ -647,6 +688,15 @@ export default function createOperations({
           : { mode: 'unsupported', notice: t('linkChildNeedsFamily') };
       }
 
+      if (plan.secondFamily) {
+        // Paso de confirmación con Cancelar como salida natural: crear una
+        // segunda familia es legítimo (adopción) pero casi siempre es un
+        // despiste cuando ambos padres ya existen.
+        openConfirm(title, t('secondFamilyConfirm'), t('continueAnyway'), () => {
+          openCreateForm(plan, linkPlan, ctx);
+        });
+        return;
+      }
       openCreateForm(plan, linkPlan, ctx);
     },
 
@@ -711,8 +761,7 @@ export default function createOperations({
         if (values.place !== '') {
           subs.push({ tag: 'PLAC', value: values.place });
         }
-        popup.close();
-        editService.submit({
+        submitKeepingForm(form, {
           label: title,
           url: ctx.actions.newFactUrl,
           fields: newFactFields(values.tag, values.value, subs),
@@ -724,6 +773,7 @@ export default function createOperations({
         title,
         content: form.el,
         onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
+        isDirty: () => form.isDirty(),
       });
     },
 
@@ -752,7 +802,6 @@ export default function createOperations({
           form.showError(t('imageRequired'));
           return;
         }
-        popup.close();
         // create-media-object contract (core modal fields): a multipart body
         // with file_location=upload, the binary under `file`, auto=1 (let the
         // server pick a unique filename) and the remaining fields present but
@@ -767,7 +816,9 @@ export default function createOperations({
         body.append('type', '');
         body.append('media-note', '');
         body.append('restriction', '');
-        editService.submit({
+        // El popup espera al resultado de la subida (submitKeepingForm): si
+        // falla, el fichero elegido y el título siguen en el formulario.
+        submitKeepingForm(form, {
           label: personLabel ? `${t('addImage')} · ${personLabel}` : t('addImage'),
           url: ctx.actions.createMedia,
           fields: body,
@@ -775,7 +826,7 @@ export default function createOperations({
           affected: [],
         }).then((result) => {
           if (result.status !== 'accepted') {
-            return; // The op's own error toast already told the user.
+            return; // El formulario ya muestra el error inline.
           }
           const pointer = result.json && result.json.value ? result.json.value : '';
           if (pointer === '') {
@@ -797,6 +848,7 @@ export default function createOperations({
         title,
         content: form.el,
         onRequestClose: () => !form.isDirty() || window.confirm(t('discardChanges')),
+        isDirty: () => form.isDirty(),
       });
     },
 
@@ -817,6 +869,7 @@ export default function createOperations({
           url: ctx.actions.delete,
           fields: {},
           expect: 'nocontent',
+          topology: true,
           affected: [xref],
           deletedXref: xref,
           fallbackXref: fallback ? fallback.xref : null,
@@ -875,6 +928,7 @@ export default function createOperations({
           url: ctx.actions.changeFamilyMembers,
           fields,
           expect: 'redirect',
+          topology: true,
           affected: [xref, relXref],
         });
       });
@@ -916,6 +970,7 @@ export default function createOperations({
         url: ctx.actions.changeFamilyMembers,
         fields: replaceManyFields(family, { [oldXref]: newXref }),
         expect: 'redirect',
+        topology: true,
         affected: [ctx.xref, oldXref, newXref],
       });
       return null;
@@ -949,6 +1004,7 @@ export default function createOperations({
           url: ctx.actions.changeFamilyMembers,
           fields,
           expect: 'redirect',
+          topology: true,
           affected: [ctx.xref, relXref],
         });
       });
@@ -984,6 +1040,7 @@ export default function createOperations({
           url: family.actions.delete,
           fields: {},
           expect: 'nocontent',
+          topology: true,
           affected: [ctx.xref],
         });
       });

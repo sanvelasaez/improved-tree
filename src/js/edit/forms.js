@@ -93,7 +93,15 @@ function formChrome(form) {
 function familyLabel(family) {
   const husb = family.husb ? family.husb.label : t('unknown');
   const wife = family.wife ? family.wife.label : t('unknown');
-  return `${husb} × ${wife}`;
+  let label = `${husb} × ${wife}`;
+  // Dos familias «× Desconocido» eran literalmente idénticas en el selector:
+  // los hijos ya registrados son lo único que las separa a ojos del usuario.
+  const kids = (family.children || []).map((c) => c && c.label).filter(Boolean);
+  if (kids.length > 0) {
+    const shown = kids.slice(0, 2).join(', ');
+    label += ` — ${t('familyOf')} ${shown}${kids.length > 2 ? '…' : ''}`;
+  }
+  return label;
 }
 
 /**
@@ -142,7 +150,11 @@ export function relativeForm(opts) {
   }
 
   const dateFields = [];
-  const birthDate = dateField(t('date'), { placeholder: t('datePlaceholder') });
+  const birthDate = dateField(t('date'), {
+    placeholder: t('datePlaceholder'),
+    // Nacimiento de un antepasado: el calendario vacío abre ~80 años atrás.
+    emptyStartYear: new Date().getFullYear() - 80,
+  });
   dateFields.push(birthDate);
   const birthPlace = textField(t('place'));
   const birthSet = el('fieldset', 'itree-form__group');
@@ -150,7 +162,10 @@ export function relativeForm(opts) {
   birthSet.appendChild(eventFields(birthDate, birthPlace));
   form.appendChild(birthSet);
 
-  const deathDate = dateField(t('date'), { placeholder: t('datePlaceholder') });
+  const deathDate = dateField(t('date'), {
+    placeholder: t('datePlaceholder'),
+    emptyStartYear: new Date().getFullYear() - 30,
+  });
   dateFields.push(deathDate);
   const deathPlace = textField(t('place'));
   const deathDetails = el('details', 'itree-form__collapse');
@@ -549,31 +564,83 @@ export function mediaForm() {
   const form = el('form', 'itree-form');
   form.noValidate = true;
 
-  fieldSeq += 1;
-  const fileWrap = el('label', 'itree-form__field');
-  fileWrap.setAttribute('for', `itree-ff-${fieldSeq}`);
-  fileWrap.appendChild(el('span', 'itree-form__label', t('imageFile')));
-  const fileInput = el('input', 'itree-form__input');
+  // Selector robusto: input file OCULTO + botón que llama a .click().
+  // (El patrón anterior — <label for> envolviendo a su propio input — no
+  // abría el diálogo en algunos navegadores.) La zona entera admite además
+  // arrastrar y soltar una imagen desde el escritorio.
+  const field = el('div', 'itree-form__field');
+  field.appendChild(el('span', 'itree-form__label', t('imageFile')));
+
+  // Input de archivo NATIVO y VISIBLE — lo más estándar que existe, sin
+  // inputs ocultos ni activaciones sintéticas (en algún Chrome esas vías no
+  // abrían el diálogo). El navegador pinta su propio botón «Elegir archivo».
+  const fileInput = el('input', 'itree-form__input itree-form__input--file');
   fileInput.type = 'file';
-  fileInput.id = `itree-ff-${fieldSeq}`;
   fileInput.accept = 'image/*';
-  fileWrap.appendChild(fileInput);
-  form.appendChild(fileWrap);
+  field.appendChild(fileInput);
+
+  const zone = el('div', 'itree-dropzone');
+  const zoneText = el('span', 'itree-dropzone__text', t('dropHint'));
+  zone.appendChild(zoneText);
+  const fileNameEl = el('span', 'itree-dropzone__file');
+  fileNameEl.hidden = true;
+  zone.appendChild(fileNameEl);
+  field.appendChild(zone);
+  form.appendChild(field);
 
   const title = textField(t('imageTitle'));
   form.appendChild(title.wrap);
 
+  let picked = null;
+  const stripExt = (name) => String(name || '').replace(/\.[^.]+$/, '');
+  const setFile = (file) => {
+    if (!file || (file.type && file.type.indexOf('image/') !== 0)) {
+      return;
+    }
+    picked = file;
+    fileNameEl.textContent = file.name;
+    fileNameEl.hidden = false;
+    // Título por defecto = nombre del archivo (sin extensión) mientras el
+    // usuario no haya escrito uno propio.
+    if (title.input.value.trim() === '' || title.input.dataset.autofilled === '1') {
+      title.input.value = stripExt(file.name);
+      title.input.dataset.autofilled = '1';
+    }
+  };
+  title.input.addEventListener('input', () => {
+    delete title.input.dataset.autofilled;
+  });
+
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files && fileInput.files.length > 0) {
+      setFile(fileInput.files[0]);
+    }
+  });
+  ['dragenter', 'dragover'].forEach((evt) => zone.addEventListener(evt, (e) => {
+    e.preventDefault();
+    zone.classList.add('is-over');
+  }));
+  ['dragleave', 'drop'].forEach((evt) => zone.addEventListener(evt, (e) => {
+    e.preventDefault();
+    zone.classList.remove('is-over');
+  }));
+  zone.addEventListener('drop', (e) => {
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    setFile(file);
+  });
+
   const { errorEl, cancelBtn, saveBtn } = formChrome(form);
 
   const getValues = () => ({
-    file: fileInput.files && fileInput.files.length > 0 ? fileInput.files[0] : null,
-    title: title.input.value.trim(),
+    file: picked,
+    // Con el campo vacío, el título cae al nombre del archivo.
+    title: title.input.value.trim() || (picked ? stripExt(picked.name) : ''),
   });
 
   return {
     el: form,
     getValues,
-    isDirty: () => getValues().file !== null || title.input.value.trim() !== '',
+    isDirty: () => picked !== null || title.input.value.trim() !== '',
     showError(message) {
       errorEl.textContent = message;
       errorEl.hidden = false;
@@ -581,6 +648,7 @@ export function mediaForm() {
     setBusy(busy) {
       saveBtn.disabled = busy;
       cancelBtn.disabled = busy;
+      fileInput.disabled = busy;
     },
   };
 }
