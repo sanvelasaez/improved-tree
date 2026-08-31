@@ -9,6 +9,7 @@ import t from './i18n';
 import EditService from './edit/EditService';
 import ToastCenter from './edit/ToastCenter';
 import FormPopup, { closeAllPopups } from './edit/FormPopup';
+import FanRenderer, { buildFanModel } from './FanRenderer';
 import createOperations from './edit/operations';
 import createAdvancedEdit from './edit/advancedEdit';
 import { inlineFactEditor } from './edit/forms';
@@ -276,6 +277,18 @@ function cacheDetail(key, detail) {
   }
 }
 
+// Cadenas de parentesco ya calculadas (¿Qué parentesco tenemos?). FIFO corto:
+// se vacía junto a DETAIL_CACHE en refresh y tras cada edición.
+const KIN_CACHE = new Map();
+const KIN_CACHE_MAX = 16;
+
+function cacheKin(key, data) {
+  KIN_CACHE.set(key, data);
+  if (KIN_CACHE.size > KIN_CACHE_MAX) {
+    KIN_CACHE.delete(KIN_CACHE.keys().next().value);
+  }
+}
+
 function escapeHtml(value) {
   return String(value === null || value === undefined ? '' : value)
     .replace(/&/g, '&amp;')
@@ -389,7 +402,157 @@ function renderRelative(p) {
   return `<li><span class="itree-rel itree-rel--static">${dot}<span class="itree-rel__name">${name}</span>${life}</span></li>`;
 }
 
-function renderPanelDetail(detail, isEs) {
+// Mini-tarjeta de la cadena de parentesco (avatar + nombre + años).
+function kinCardHtml(p, isRoot, isTarget) {
+  const mods = (isRoot ? ' itree-kin__card--root' : '')
+    + (isTarget ? ' itree-kin__card--target' : '');
+  const avatar = p.thumbnail
+    ? `<img class="itree-kin__avatar" src="${escapeHtml(p.thumbnail)}" alt="">`
+    : `<span class="itree-kin__avatar itree-kin__avatar--none itree-kin__avatar--${sexKey(p.sex)}"`
+      + ' aria-hidden="true"></span>';
+  const life = p.lifespan
+    ? `<span class="itree-kin__life">${escapeHtml(p.lifespan)}</span>`
+    : '';
+  const inner = `${avatar}<span class="itree-kin__texts">`
+    + `<span class="itree-kin__name">${escapeHtml(p.name)}</span>${life}</span>`;
+  if (p.clickable && p.xref) {
+    return `<button type="button" class="itree-kin__card${mods}" data-itree-kin-jump`
+      + ` data-xref="${escapeHtml(p.xref)}" data-label="${escapeHtml(p.name)}">${inner}</button>`;
+  }
+  return `<span class="itree-kin__card itree-kin__card--static${mods}">${inner}</span>`;
+}
+
+// Cuerpo del popup «¿Qué parentesco tenemos?»: frase + cadena vertical de
+// tarjetas con la relación de cada salto, como el diagrama de MyHeritage.
+function renderKinship(data) {
+  if (!data.steps || !data.steps.length) {
+    return `<p class="itree-kin__msg">${escapeHtml(t('kinshipNone'))}</p>`;
+  }
+  let html = data.phrase
+    ? `<p class="itree-kin__phrase">${escapeHtml(data.phrase)}</p>`
+    : '';
+  html += '<ol class="itree-kin__chain">';
+  data.steps.forEach((step, i) => {
+    if (i > 0 && step.rel) {
+      const prevGiven = (data.steps[i - 1].person.name || '').split(' ')[0];
+      const relTxt = `${step.rel} ${t('kinshipOf')} ${prevGiven}`;
+      html += '<li class="itree-kin__link" aria-hidden="true">'
+        + '<span class="itree-kin__arrow"></span>'
+        + `<span class="itree-kin__rel">${escapeHtml(relTxt)}</span></li>`;
+    }
+    html += `<li>${kinCardHtml(step.person, i === 0, i === data.steps.length - 1)}</li>`;
+  });
+  html += '</ol>';
+  if (data.meta && data.meta.pathCount > 1) {
+    html += `<p class="itree-kin__note">${escapeHtml(t('kinshipMorePaths'))}</p>`;
+  }
+  html += '<div class="itree-kin__actions">'
+    + '<button type="button" class="itree-fs__btn" data-itree-kin-save>'
+    + `${escapeHtml(t('kinshipSave'))}</button></div>`;
+  return html;
+}
+
+// SVG autónomo de la cadena (para «Guardar imagen»): tarjetas y conectores
+// dibujados con atributos de presentación, fotos incrustadas como data URI.
+function buildKinshipSvg(data) {
+  const W = 440;
+  const CARD_H = 76;
+  const GAP = 44;
+  const PAD = 24;
+  const PHRASE_H = data.phrase ? 56 : 0;
+  const steps = data.steps || [];
+  const n = steps.length;
+  const H = PAD * 2 + PHRASE_H + n * CARD_H + Math.max(0, n - 1) * GAP;
+  const FONT = 'system-ui, sans-serif';
+  const FILLS = { M: '#e6f0fb', F: '#fbe7f1', U: '#eee9f7' };
+
+  const photoJobs = steps.map((s) => {
+    const url = s.person.thumbnail;
+    if (!url) {
+      return Promise.resolve(null);
+    }
+    return fetch(url)
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((blob) => (blob ? new Promise((res) => {
+        const fr = new FileReader();
+        fr.onload = () => res(fr.result);
+        fr.onerror = () => res(null);
+        fr.readAsDataURL(blob);
+      }) : null))
+      .catch(() => null);
+  });
+
+  return Promise.all(photoJobs).then((photos) => {
+    let defs = '';
+    let mk = `<rect width="${W}" height="${H}" fill="#f4f1ea"/>`;
+
+    if (data.phrase) {
+      const words = data.phrase.split(' ');
+      const lines = [''];
+      words.forEach((w) => {
+        if (`${lines[lines.length - 1]} ${w}`.trim().length > 48 && lines.length < 2) {
+          lines.push('');
+        }
+        lines[lines.length - 1] = `${lines[lines.length - 1]} ${w}`.trim();
+      });
+      lines.forEach((ln, i) => {
+        mk += `<text x="${W / 2}" y="${PAD + 16 + i * 20}" text-anchor="middle"`
+          + ` font-family="${FONT}" font-size="15" font-weight="700" fill="#3d3529">`
+          + `${escapeHtml(ln)}</text>`;
+      });
+    }
+
+    steps.forEach((s, i) => {
+      const p = s.person;
+      const y = PAD + PHRASE_H + i * (CARD_H + GAP);
+      let stroke = '#d8d0c2';
+      let sw = 1.5;
+      if (i === 0) {
+        stroke = '#d9a441';
+        sw = 2.5;
+      } else if (i === n - 1) {
+        stroke = '#7a6a52';
+        sw = 2.5;
+      }
+      mk += `<rect x="${PAD}" y="${y}" width="${W - PAD * 2}" height="${CARD_H}" rx="14"`
+        + ` fill="#fff" stroke="${stroke}" stroke-width="${sw}"/>`;
+      const ax = PAD + 40;
+      const ay = y + CARD_H / 2;
+      if (photos[i]) {
+        defs += `<clipPath id="kinclip${i}"><circle cx="${ax}" cy="${ay}" r="24"/></clipPath>`;
+        mk += `<image href="${photos[i]}" x="${ax - 24}" y="${ay - 24}" width="48" height="48"`
+          + ` preserveAspectRatio="xMidYMid slice" clip-path="url(#kinclip${i})"/>`;
+      } else {
+        mk += `<circle cx="${ax}" cy="${ay}" r="24" fill="${FILLS[sexKey(p.sex)]}"/>`;
+      }
+      const name = p.name.length > 34 ? `${p.name.slice(0, 33)}…` : p.name;
+      const tx = ax + 38;
+      mk += `<text x="${tx}" y="${ay - 2}" font-family="${FONT}" font-size="14"`
+        + ` font-weight="700" fill="#3d3529">${escapeHtml(name)}</text>`;
+      if (p.lifespan) {
+        mk += `<text x="${tx}" y="${ay + 16}" font-family="${FONT}" font-size="12"`
+          + ` fill="#8a7f6d">${escapeHtml(p.lifespan)}</text>`;
+      }
+      if (i > 0 && s.rel) {
+        const ly = y - GAP;
+        const given = (steps[i - 1].person.name || '').split(' ')[0];
+        mk += `<line x1="${W / 2}" y1="${ly + 8}" x2="${W / 2}" y2="${ly + GAP - 14}"`
+          + ' stroke="#a89a82" stroke-width="1.6"/>';
+        mk += `<path d="M ${W / 2 - 5} ${ly + GAP - 14} l 5 8 l 5 -8 z" fill="#a89a82"/>`;
+        mk += `<text x="${W / 2 + 12}" y="${ly + GAP / 2 + 4}" font-family="${FONT}"`
+          + ' font-size="12" font-style="italic" fill="#6b6046">'
+          + `${escapeHtml(`${s.rel} ${t('kinshipOf')} ${given}`)}</text>`;
+      }
+    });
+
+    const svg = '<?xml version="1.0" encoding="UTF-8"?>\n'
+      + `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"`
+      + ` viewBox="0 0 ${W} ${H}"><defs>${defs}</defs>${mk}</svg>`;
+    return { svg, width: W, height: H };
+  });
+}
+
+function renderPanelDetail(detail, isEs, opts = {}) {
   const labels = panelLabels(isEs);
   const name = escapeHtml(detail.name || '?');
   const media = detail.media || [];
@@ -402,12 +565,26 @@ function renderPanelDetail(detail, isEs) {
     avatar = `<div class="itree-panel__avatar itree-panel__avatar--none itree-panel__avatar--${sexKey(detail.sex)}" aria-hidden="true"></div>`;
   }
 
+  // Años de vida + edad (actual o al fallecer) bajo el nombre, como en la
+  // cabecera del panel de MyHeritage.
+  const subBits = [];
+  if (detail.lifespan) {
+    subBits.push(detail.lifespan);
+  }
+  if (typeof detail.age === 'number') {
+    subBits.push((detail.isDead ? t('diedAtAge') : t('ageNow')).replace('%s', String(detail.age)));
+  }
+  const subLine = subBits.length
+    ? `<p class="itree-panel__sub">${escapeHtml(subBits.join(' · '))}</p>`
+    : '';
+
   let html = ''
     + `<div class="itree-panel__head">${
       avatar
     }<div class="itree-panel__heads">`
-    + `<h2 class="itree-panel__name">${name}</h2>`
-    + '</div></div>';
+    + `<h2 class="itree-panel__name">${name}</h2>${
+      subLine
+    }</div></div>`;
 
   // Action row: open the full webtrees record + share a deep-link to this person
   // (the old per-card copy button moved here; for now it just copies the URL,
@@ -415,6 +592,12 @@ function renderPanelDetail(detail, isEs) {
   const actions = [];
   if (detail.url) {
     actions.push(`<a class="itree-panel__action itree-panel__record" href="${escapeHtml(detail.url)}" target="_blank" rel="noopener">${escapeHtml(labels.record)}</a>`);
+  }
+  if (opts.kinship) {
+    actions.push('<button type="button" class="itree-panel__action itree-panel__kinship" data-itree-kinship>'
+      + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      + '<circle cx="5" cy="6" r="3"></circle><circle cx="19" cy="18" r="3"></circle><path d="M7 8.5L17 16"></path></svg>'
+      + `<span>${escapeHtml(t('kinshipButton'))}</span></button>`);
   }
   if (detail.vitals) {
     actions.push('<button type="button" class="itree-panel__action itree-panel__edit" data-itree-vitals>'
@@ -582,6 +765,20 @@ function mountShell(shellEl, options = {}) {
   const centerBtn = shellEl.querySelector('[data-itree-center]');
   const toggleBtn = shellEl.querySelector('[data-itree-toggle]');
   const closeBtn = shellEl.querySelector('[data-itree-close]');
+  const fanSvg = shellEl.querySelector('[data-itree-fan-svg]');
+  const viewChips = shellEl.querySelectorAll('[data-itree-view]');
+  const viewsToggle = shellEl.querySelector('[data-itree-views-toggle]');
+  const viewsPop = shellEl.querySelector('[data-itree-views-pop]');
+  const viewsCurrent = shellEl.querySelector('[data-itree-views-current]');
+  const fanGensSelect = shellEl.querySelector('[data-itree-fan-gens]');
+  let viewMode = 'tree'; // 'tree' | 'pedigree' | 'fan'
+  let fanCenterXref = '';
+  let fanGens = 6;
+  let pedDepth = 5; // generaciones de ancestros del pedigrí (2..6)
+  const PED_EXPAND_STEP = 3;
+  let fanRenderer = null; // perezoso: se crea al entrar al modo abanico
+  let fanBaseGraph = null; // grafo del abanico + expansiones parciales
+  let fanMaxGen = 6;
 
   const legendWrap = shellEl.querySelector('[data-itree-legend]');
   const legendToggle = shellEl.querySelector('[data-itree-legend-toggle]');
@@ -613,6 +810,7 @@ function mountShell(shellEl, options = {}) {
 
   const detailUrl = shellEl.dataset.detailUrl || '';
   const rootXref = shellEl.dataset.rootXref || '';
+  const relationshipUrl = shellEl.dataset.relationshipUrl || '';
   const isEs = (document.documentElement.getAttribute('lang') || '').toLowerCase().startsWith('es');
 
   // Navigation state: which person is the current root, whether the user has
@@ -764,6 +962,9 @@ function mountShell(shellEl, options = {}) {
   let suppressHistory = false;
 
   const renderer = new TreeRenderer(svg, {
+    // Tope de tarjetas que el FLIP mueve a la vez (0 = sin límite),
+    // configurable en el panel de control del módulo.
+    flipLimit: parseInt(shellEl.dataset.flipLimit || '0', 10) || 0,
     // Live check, not a snapshot: rotating the phone or resizing into/out of
     // the mobile layout changes the answer.
     isCompact: () => !!(mobileMq && mobileMq.matches),
@@ -810,6 +1011,18 @@ function mountShell(shellEl, options = {}) {
   // Spouses are always included now (the toggle was removed): a couple travels
   // together, so dropping them just fragmented the picture.
   const currentParams = () => {
+    if (viewMode === 'pedigree') {
+      return {
+        xref: currentXref,
+        mode: 'pedigree',
+        ancestor_depth: String(pedDepth),
+        descendant_depth: '0',
+        link_level: '0',
+        include_spouses: '0',
+        include_siblings: '0',
+        show_photos: showPhotos.checked ? '1' : '0',
+      };
+    }
     const params = {
       xref: currentXref,
       link_level: linkLevel.value,
@@ -833,18 +1046,55 @@ function mountShell(shellEl, options = {}) {
   // collapse toggles re-render the merged tree, not a stale one.
   let mergedGraph = null;
 
+  // Contador «X de Y personas»: X = tarjetas reales en pantalla, Y = total
+  // del árbol (meta.totalIndividuals del backend).
+  const countEl = shellEl.querySelector('[data-itree-count]');
+  const updateCount = (graph) => {
+    if (!countEl || !graph) {
+      return;
+    }
+    const total = (graph.meta && graph.meta.totalIndividuals) || 0;
+    if (!total) {
+      countEl.hidden = true;
+      return;
+    }
+    const shown = graph.nodes.filter((n) => !n.phantom).length;
+    countEl.textContent = t('countPeople')
+      .replace('%1', String(Math.min(shown, total)))
+      .replace('%2', String(total));
+    countEl.hidden = false;
+  };
+
   const renderMerged = (graph) => {
     renderer.currentGraph = graph;
     renderer.renderGraph(graph);
+    updateCount(graph);
   };
+
+  // Los grafos que entrega fetchGraphData viven en GRAPH_CACHE y se COMPARTEN
+  // entre niveles y personas: el acumulado solo puede mutarse cuando es copia
+  // propia. Sin esto, subir de nivel envenenaba el grafo cacheado del nivel
+  // bajo (al volver ya no podaba) y sus familias recortadas se quedaban como
+  // «ganadoras» (nodos nuevos sin relaciones).
+  const cloneGraph = (g) => (typeof structuredClone === 'function'
+    ? structuredClone(g)
+    : JSON.parse(JSON.stringify(g)));
 
   // Union an incoming single-root graph into mergedGraph, shifting the newcomer
   // vertically so the shared "anchor" node lands on the row it already occupies.
-  // Dedup is by id for nodes/edges/families; existing entries win.
+  // Dedup is by id for nodes/edges; families FUSE their member lists (a lower
+  // link level ships them truncated — keeping the old list dropped junctions).
   const mergeGraph = (incoming, anchorXref) => {
     if (!mergedGraph) {
-      mergedGraph = incoming;
+      mergedGraph = cloneGraph(incoming);
+      mergedGraph.ownCopy = true;
       return mergedGraph;
+    }
+    if (!mergedGraph.ownCopy) {
+      // Clonado perezoso: hasta el primer merge, el acumulado puede ser el
+      // objeto de la caché tal cual (nadie lo muta).
+      mergedGraph = cloneGraph(mergedGraph);
+      mergedGraph.ownCopy = true;
     }
     const anchor = mergedGraph.nodes.find((n) => n.id === anchorXref);
     const inAnchor = incoming.nodes.find((n) => n.id === anchorXref);
@@ -877,13 +1127,27 @@ function mountShell(shellEl, options = {}) {
     if (!mergedGraph.families) {
       mergedGraph.families = [];
     }
-    const famIds = new Set(mergedGraph.families.map((f) => f.id));
+    const famById = new Map(mergedGraph.families.map((f) => [f.id, f]));
     (incoming.families || []).forEach((f) => {
-      if (famIds.has(f.id)) {
+      const mine = famById.get(f.id);
+      if (!mine) {
+        // Copia: el objeto original pertenece a la caché compartida.
+        mergedGraph.families.push({ ...f, parents: [...f.parents], children: [...f.children] });
         return;
       }
-      famIds.add(f.id);
-      mergedGraph.families.push(f);
+      // FUSIONAR miembros: un nivel de enlace bajo entrega la familia
+      // recortada a lo alcanzado; con «existing wins» los recién llegados
+      // de un nivel mayor se quedaban fuera de su junta (sin relaciones).
+      (f.parents || []).forEach((p) => {
+        if (!mine.parents.includes(p)) {
+          mine.parents.push(p);
+        }
+      });
+      (f.children || []).forEach((c) => {
+        if (!mine.children.includes(c)) {
+          mine.children.push(c);
+        }
+      });
     });
 
     return mergedGraph;
@@ -894,6 +1158,20 @@ function mountShell(shellEl, options = {}) {
   const loadGraph = () => renderer.loadGraph(graphUrl, currentParams()).then((graph) => {
     if (graph && renderer.currentGraph === graph) {
       mergedGraph = graph;
+    }
+    updateCount(graph);
+    return graph;
+  });
+
+  // Carga fresca de un solo root + poda automática de colaterales en árboles
+  // grandes (>50 nodos visibles, estilo MyHeritage). La poda es idempotente
+  // por root, así que desplegar una rama a mano sobrevive a cambios de
+  // opciones; las ediciones (runEditRefresh) usan loadGraph sin poda.
+  const AUTO_PRUNE_THRESHOLD = 50;
+  const freshLoad = () => loadGraph().then((graph) => {
+    // La poda de colaterales es cosa del árbol; el pedigrí ya es ancestros-only.
+    if (graph && renderer.viewMode === 'tree') {
+      renderer.autoPruneCollateral(AUTO_PRUNE_THRESHOLD);
     }
     return graph;
   });
@@ -910,6 +1188,35 @@ function mountShell(shellEl, options = {}) {
     renderMerged(merged);
     return merged;
   });
+
+  // Recarga por CAMBIO DE OPCIONES (generaciones, fotos, profundidades): el
+  // usuario no ha decidido cambiar de rama, así que se pide siempre al ROOT
+  // VIGENTE del lienzo — nunca al último seleccionado. Con `additive` (subir
+  // generaciones) el resultado se une al acumulado: solo se AGREGAN nodos y
+  // el layout congelado deja quietos a todos los demás. Sin él (bajar
+  // generaciones u otra opción) el grafo se reemplaza: los que quedan
+  // conservan su posición exacta y los sobrantes desaparecen.
+  const reloadKeepRoot = (additive) => {
+    const root = (mergedGraph && mergedGraph.root) || currentXref;
+    return renderer.fetchGraphData(graphUrl, paramsFor(root)).then((graph) => {
+      if (!graph) {
+        return null;
+      }
+      if (additive && mergedGraph) {
+        const merged = mergeGraph(graph, root);
+        merged.root = root;
+        renderMerged(merged);
+      } else {
+        mergedGraph = graph;
+        renderMerged(graph);
+      }
+      if (renderer.viewMode === 'tree') {
+        renderer.autoPruneCollateral(AUTO_PRUNE_THRESHOLD);
+      }
+      renderer.setSelectedXref(currentXref);
+      return mergedGraph;
+    });
+  };
 
   const openPanel = () => shellEl.classList.add('itree-fs--panel-open');
   const closePanel = () => shellEl.classList.remove('itree-fs--panel-open');
@@ -955,12 +1262,31 @@ function mountShell(shellEl, options = {}) {
 
     cancelInlineEdit();
 
+    // El botón «¿Qué parentesco tenemos?» solo aparece para personas que no
+    // son la principal del shell y con endpoint disponible.
+    const panelOpts = (detail) => ({
+      kinship: !!relationshipUrl && detail.xref !== rootXref && detail.canShow !== false,
+    });
+
+    // En modo abanico, el panel ofrece re-centrar el abanico en la persona.
+    const addFanRecenter = () => {
+      if (viewMode !== 'fan' || xref === fanCenterXref) {
+        return;
+      }
+      panelBody.insertAdjacentHTML(
+        'afterbegin',
+        '<button type="button" class="itree-fan-recenter" data-itree-fan-recenter'
+          + ` data-xref="${escapeHtml(xref)}">${escapeHtml(t('fanRecenter'))}</button>`,
+      );
+    };
+
     if (DETAIL_CACHE.has(key)) {
       const cached = DETAIL_CACHE.get(key);
       currentMedia = cached.media || [];
       currentDetail = cached;
       panelStale = false;
-      panelBody.innerHTML = renderPanelDetail(cached, isEs);
+      panelBody.innerHTML = renderPanelDetail(cached, isEs, panelOpts(cached));
+      addFanRecenter();
       return;
     }
 
@@ -997,7 +1323,8 @@ function mountShell(shellEl, options = {}) {
           currentMedia = detail.media || [];
           currentDetail = detail;
           panelStale = false;
-          panelBody.innerHTML = renderPanelDetail(detail, isEs);
+          panelBody.innerHTML = renderPanelDetail(detail, isEs, panelOpts(detail));
+          addFanRecenter();
         }
       })
       .catch((error) => {
@@ -1026,7 +1353,8 @@ function mountShell(shellEl, options = {}) {
   };
   const prefetchVisible = () => {
     cancelPrefetch();
-    if (!mergedGraph) {
+    // Solo el árbol aditivo se beneficia del precalentado de vecinos.
+    if (viewMode !== 'tree' || !mergedGraph) {
       return;
     }
     // Con ahorro de datos o red 2G no se precalienta nada.
@@ -1051,6 +1379,148 @@ function mountShell(shellEl, options = {}) {
       });
   };
 
+  // ── Vista Abanico (fan chart) ────────────────────────────────────
+  // Solo ancestros, en modo profundidades (link_level=0). Sin fotos: el
+  // abanico no las pinta y el payload viaja más ligero.
+  const fanParams = (xref) => ({
+    xref,
+    link_level: '0',
+    ancestor_depth: String(fanGens),
+    descendant_depth: '0',
+    include_spouses: '0',
+    include_siblings: '0',
+    // Con fotos: el abanico solo pinta la de la raíz (como MyHeritage).
+    show_photos: '1',
+  });
+
+  // Selección SIN re-root (click en sector): panel + resalte. El rótulo de
+  // cabecera solo cambia al re-rootar, así que aquí no se toca.
+  const fanSelect = (xref) => {
+    currentXref = xref;
+    if (fanRenderer) {
+      fanRenderer.setSelectedXref(xref);
+    }
+    loadDetail(xref);
+    if (!panelUserCollapsed) {
+      openPanel();
+    }
+  };
+
+  const ensureFanRenderer = () => {
+    if (fanRenderer || !fanSvg) {
+      return fanRenderer;
+    }
+    fanRenderer = new FanRenderer(fanSvg, {
+      fontScale: renderer.config.fontScale,
+      onSelect: (xref) => fanSelect(xref),
+      onCenterTap: () => {
+        panelUserCollapsed = false;
+        loadDetail(fanCenterXref);
+        openPanel();
+      },
+      onAddParent: (childXref, kind, childLabel) => {
+        if (operations) {
+          operations.addRelative(childXref, kind, childLabel);
+        }
+      },
+      // Icono de abanico al pasar el ratón por un sector: esa persona pasa a
+      // ser la nueva raíz (con entrada de historial y rótulo actualizado).
+      // eslint-disable-next-line no-use-before-define
+      onReroot: (xref, label) => selectIndividual(xref, label),
+      // Flecha del borde: +3 generaciones SOLO en esa línea (fusiona sobre
+      // el grafo base del abanico, sin tocar la caché compartida).
+      onExpandLine: (xref) => {
+        const params = { ...fanParams(xref), ancestor_depth: '3' };
+        renderer.fetchGraphData(graphUrl, params).then((g) => {
+          if (!g || viewMode !== 'fan' || !fanBaseGraph) {
+            return;
+          }
+          const ids = new Set(fanBaseGraph.nodes.map((n) => n.id));
+          g.nodes.forEach((n) => {
+            if (!ids.has(n.id)) {
+              ids.add(n.id);
+              fanBaseGraph.nodes.push(n);
+            }
+          });
+          const eids = new Set(fanBaseGraph.edges.map((e) => e.id));
+          g.edges.forEach((e) => {
+            if (!eids.has(e.id)) {
+              eids.add(e.id);
+              fanBaseGraph.edges.push(e);
+            }
+          });
+          fanMaxGen = Math.min(10, fanMaxGen + 3);
+          fanRenderer.render(buildFanModel(fanBaseGraph, fanMaxGen));
+          fanRenderer.setSelectedXref(currentXref);
+        });
+      },
+    });
+    return fanRenderer;
+  };
+
+  // Carga/re-root del abanico (usa el fetch cacheado del TreeRenderer).
+  const fanLoad = (xref) => renderer.fetchGraphData(graphUrl, fanParams(xref)).then((graph) => {
+    if (!graph || viewMode !== 'fan' || fanCenterXref !== xref) {
+      return graph;
+    }
+    // Copia mutable: las expansiones parciales se fusionan sobre ella sin
+    // envenenar la entrada compartida de GRAPH_CACHE.
+    fanBaseGraph = { ...graph, nodes: [...graph.nodes], edges: [...graph.edges] };
+    fanMaxGen = fanGens;
+    ensureFanRenderer().render(buildFanModel(fanBaseGraph, fanMaxGen));
+    fanRenderer.setSelectedXref(currentXref);
+    renderer.showTruncatedNotice(!!(graph.meta && graph.meta.truncated));
+    updateCount(graph);
+    return graph;
+  });
+
+  const activeView = () => (viewMode === 'fan' ? ensureFanRenderer() : renderer);
+
+  const setViewMode = (mode) => {
+    if (mode === viewMode) {
+      return Promise.resolve(null);
+    }
+    viewMode = mode;
+    shellEl.classList.toggle('itree-fs--fan', mode === 'fan');
+    shellEl.classList.toggle('itree-fs--pedigree', mode === 'pedigree');
+    // El TreeRenderer dibuja árbol o pedigrí; en modo abanico queda oculto
+    // en modo árbol (para la vuelta limpia).
+    renderer.setViewMode(mode === 'pedigree' ? 'pedigree' : 'tree');
+    viewChips.forEach((c) => {
+      const on = c.dataset.itreeView === mode;
+      if (c.tagName === 'BUTTON') {
+        c.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      c.classList.toggle('itree-views__item--on', on);
+      // El botón del desplegable muestra la vista activa.
+      if (on && viewsCurrent) {
+        const label = c.querySelector('.itree-views__label');
+        viewsCurrent.textContent = label ? label.textContent : mode;
+      }
+    });
+    // eslint-disable-next-line no-use-before-define
+    syncGensUi();
+    let p;
+    if (mode === 'fan') {
+      cancelPrefetch();
+      fanCenterXref = currentXref;
+      p = fanLoad(fanCenterXref);
+    } else {
+      renderer.showTruncatedNotice(false);
+      // Árbol: carga fresca + poda automática. Pedigrí: carga de su modo.
+      p = freshLoad().then((g) => {
+        if (g) {
+          renderer.refit(currentXref);
+          prefetchVisible();
+        }
+        return g;
+      });
+    }
+    // eslint-disable-next-line no-use-before-define
+    savePrefs();
+    return p;
+  };
+
   // Single entry point for navigation, used by both an SVG node click and a
   // relative row in the panel. Re-roots the graph on a new person (async, the
   // old tree stays until the new one arrives) and loads their detail.
@@ -1059,7 +1529,10 @@ function mountShell(shellEl, options = {}) {
       return;
     }
 
-    const changed = xref !== currentXref;
+    // En modo abanico, un click en sector ya pudo poner currentXref sin mover
+    // el centro: «cambiado» también compara contra el centro del abanico.
+    const changed = xref !== currentXref
+      || (viewMode === 'fan' && xref !== fanCenterXref);
     currentXref = xref;
 
     // The name between the arrows always reflects the selected person.
@@ -1067,38 +1540,109 @@ function mountShell(shellEl, options = {}) {
       rootLabelEl.textContent = label;
     }
     renderer.setSelectedXref(xref);
+    if (viewMode === 'fan' && fanRenderer) {
+      fanRenderer.setSelectedXref(xref);
+    }
 
-    if (changed) {
+    if (viewMode === 'fan') {
+      // En abanico, navegar = re-centrar el abanico (expansión y re-root son
+      // la misma operación: recargar centrado en la persona).
+      if (changed) {
+        cancelPrefetch();
+        fanCenterXref = xref;
+        fanLoad(xref);
+      }
+    } else if (viewMode === 'pedigree') {
+      // En pedigrí, navegar = re-root limpio (la navegación estructural va
+      // por flechas; holdAnchor no aplica: la persona cambia de columna).
+      if (changed) {
+        cancelPrefetch();
+        loadGraph().then((g) => {
+          if (!g || currentXref !== xref) {
+            return;
+          }
+          renderer.setSelectedXref(xref);
+          renderer.refit(xref);
+        });
+      } else if (opts.center) {
+        renderer.centerOnNode(xref);
+      }
+    } else if (opts.reRoot) {
+      // Cambio de RAMA (píldora o replay del historial): el grafo de la
+      // persona se UNE al acumulado y el root pasa a ella — la poda oculta
+      // la ascendencia que deja de ser principal (verla toda es ruido) y el
+      // layout congelado deja clavados a los supervivientes: la rama nueva
+      // simplemente aparece. Misma animación que un cambio de individuo.
+      cancelPrefetch();
+      const travelFrom = renderer.lastSelectedBefore;
+      const known = mergedGraph && mergedGraph.nodes.some((n) => n.id === xref);
+      if (known && renderer.viewMode === 'tree') {
+        renderer.fetchGraphData(graphUrl, paramsFor(xref)).then((graph) => {
+          if (!graph || currentXref !== xref) {
+            return;
+          }
+          const merged = mergeGraph(graph, xref);
+          merged.root = xref;
+          // El estilo de «principal» (borde/glow del root) viaja con el flag
+          // de cada nodo: al cambiar de rama hay que moverlo a la nueva.
+          merged.nodes.forEach((n) => {
+            n.isRoot = n.id === xref; // eslint-disable-line no-param-reassign
+          });
+          renderer.preserveLayoutOnce = true;
+          renderMerged(merged);
+          renderer.autoPruneCollateral(AUTO_PRUNE_THRESHOLD);
+          renderer.setSelectedXref(xref);
+          if (travelFrom && travelFrom !== xref) {
+            renderer.travelFocusRing(travelFrom, xref);
+          }
+          renderer.glideCenterOnNode(xref);
+          prefetchVisible();
+        });
+      } else {
+        // La persona ya no vive en el lienzo acumulado (entrada vieja del
+        // historial): re-root clásico con reencuadre.
+        freshLoad().then((graph) => {
+          if (!graph || currentXref !== xref) {
+            return;
+          }
+          renderer.setSelectedXref(xref);
+          renderer.ensureReadableZoom();
+          renderer.centerOnNode(xref);
+          prefetchVisible();
+        });
+      }
+    } else if (changed) {
       // The user is navigating: the pending warm-up wave is for the old
       // neighbourhood AND would queue in front of this person's requests.
       cancelPrefetch();
-      // El árbol NO se re-centra al seleccionar: la vista se queda donde
-      // está y la persona pulsada se ancla en pantalla (holdAnchor) aunque
-      // el grafo crezca. Solo centran el botón de centrar y la búsqueda
-      // (opts.center).
-      const anchorBefore = renderer.screenPointOf(xref);
+      // El lienzo se DESLIZA suavemente hasta la nueva persona (glide) y el
+      // anillo de foco viaja hasta su tarjeta — ambos TRAS el re-render del
+      // vecindario, o el repintado se comería la animación a mitad.
+      // la selección temprana de arriba ya pisó selectedXref: el origen real
+      // del viaje es el prev que guarda el renderer.
+      const travelFrom = renderer.lastSelectedBefore;
       expandTo(xref).then(() => {
         if (currentXref !== xref) {
           return;
         }
         renderer.setSelectedXref(xref);
-        if (opts.center) {
-          renderer.centerOnNode(xref);
-        } else {
-          renderer.holdAnchor(xref, anchorBefore);
+        if (travelFrom && travelFrom !== xref) {
+          renderer.travelFocusRing(travelFrom, xref);
         }
+        renderer.glideCenterOnNode(xref);
         prefetchVisible();
       });
     } else if (opts.center) {
-      renderer.centerOnNode(xref);
+      renderer.glideCenterOnNode(xref);
     }
 
     // Record a genuinely new root as a history entry (unless we are replaying a
     // popstate). pushState after a Back discards the stale forward stack, so the
-    // trail and the browser history stay in lockstep.
+    // trail and the browser history stay in lockstep. Cada entrada recuerda su
+    // modo ('reroot' | 'expand') para que Atrás/Adelante lo reproduzcan.
     if (!suppressHistory && changed && canHistory) {
       trail = trail.slice(0, pos + 1);
-      trail.push({ xref, label: label || xref });
+      trail.push({ xref, label: label || xref, mode: opts.reRoot ? 'reroot' : 'expand' });
       pos = trail.length - 1;
       try {
         // Standalone: la barra de direcciones refleja a la persona visible —
@@ -1129,6 +1673,14 @@ function mountShell(shellEl, options = {}) {
   renderer.onSelect = (node) => {
     if (node.id === currentXref) {
       panelUserCollapsed = false;
+      // 2º click sobre la persona ya seleccionada = abrir su edición (como
+      // MyHeritage). Solo editores con el detalle ya cargado; el visitante
+      // simplemente reabre el panel.
+      if (advanced && node.canEdit && currentDetail
+        && currentDetail.xref === node.id && currentDetail.vitals) {
+        advanced.open(node.id, currentDetail, currentDetail.name || '');
+        return;
+      }
     }
     selectIndividual(node.id, node.label);
   };
@@ -1142,6 +1694,22 @@ function mountShell(shellEl, options = {}) {
   let editRefreshTopology = false;
 
   const runEditRefresh = () => {
+    // En modo abanico basta recargar el abanico (p. ej. tras añadir un padre
+    // desde un sector «Añadir») y refrescar el panel.
+    if (viewMode === 'fan') {
+      const fanTarget = editRefreshTarget || currentXref;
+      editRefreshTarget = null;
+      editRefreshTopology = false;
+      TreeRenderer.clearGraphCache();
+      DETAIL_CACHE.clear();
+      KIN_CACHE.clear();
+      fanLoad(fanCenterXref).then(() => {
+        if (fanTarget) {
+          loadDetail(fanTarget);
+        }
+      });
+      return;
+    }
     const view = renderer.captureView();
     const target = editRefreshTarget || currentXref;
     const topology = editRefreshTopology;
@@ -1149,6 +1717,7 @@ function mountShell(shellEl, options = {}) {
     editRefreshTopology = false;
     TreeRenderer.clearGraphCache();
     DETAIL_CACHE.clear();
+    KIN_CACHE.clear();
 
     const finish = () => {
       if (!target) {
@@ -1199,6 +1768,9 @@ function mountShell(shellEl, options = {}) {
             canComplete: fresh.canComplete,
             add: fresh.add,
             url: fresh.url,
+            hasMore: fresh.hasMore,
+            noParents: fresh.noParents,
+            celebration: fresh.celebration,
           });
         }
       });
@@ -1247,7 +1819,9 @@ function mountShell(shellEl, options = {}) {
     pos = n;
     const entry = trail[n];
     suppressHistory = true;
-    selectIndividual(entry.xref, entry.label);
+    // Cada salto se reproduce con su MODO: un re-root vuelve a re-enraizar
+    // (el árbol vuelve a la forma que tenía), un salto aditivo hace merge.
+    selectIndividual(entry.xref, entry.label, entry.mode === 'reroot' ? { reRoot: true } : {});
     suppressHistory = false;
     updateNavUi();
   };
@@ -1322,6 +1896,164 @@ function mountShell(shellEl, options = {}) {
     }, 3000);
   };
 
+  // Icono «expandir familia» de la tarjeta: re-enraizar y avisar de la vuelta.
+  renderer.onExpandFamily = (node) => {
+    selectIndividual(node.id, node.label, { reRoot: true });
+    showToast(t('reRooted').replace('%s', node.label || ''));
+  };
+
+  // ── Pedigrí: expansión parcial de rama y popover de hijos de la raíz ──
+  renderer.onPedigreeExpand = (xref) => {
+    const params = { ...paramsFor(xref), ancestor_depth: String(PED_EXPAND_STEP) };
+    renderer.fetchGraphData(graphUrl, params)
+      .then((g) => {
+        if (!g || viewMode !== 'pedigree') {
+          return;
+        }
+        const root = mergedGraph ? mergedGraph.root : g.root;
+        const merged = mergeGraph(g, xref);
+        merged.root = root;
+        renderer.pedExpanded.add(xref);
+        renderMerged(merged);
+      });
+  };
+
+  let pkidsEl = null;
+  let pkidsOpenedAt = 0;
+  const closePkids = () => {
+    if (pkidsEl) {
+      pkidsEl.remove();
+      pkidsEl = null;
+    }
+  };
+  renderer.onPickRootChild = (clientX, clientY, children) => {
+    closePkids();
+    // El click nativo que sigue al tap de apertura no debe cerrarlo.
+    pkidsOpenedAt = Date.now();
+    if (!children.length) {
+      return;
+    }
+    pkidsEl = document.createElement('div');
+    pkidsEl.className = 'itree-pkids';
+    children.forEach((child) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'itree-pkids__item';
+      const dot = document.createElement('span');
+      dot.className = `itree-pkids__dot itree-pkids__dot--${sexKey(child.sex)}`;
+      btn.appendChild(dot);
+      btn.appendChild(document.createTextNode(child.label || child.id));
+      btn.addEventListener('click', () => {
+        closePkids();
+        selectIndividual(child.id, child.label || '');
+      });
+      pkidsEl.appendChild(btn);
+    });
+    document.body.appendChild(pkidsEl);
+    const rect = pkidsEl.getBoundingClientRect();
+    pkidsEl.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
+    pkidsEl.style.top = `${Math.max(8, Math.min(clientY + 10, window.innerHeight - rect.height - 8))}px`;
+  };
+
+  // ── «¿Qué parentesco tenemos?» ───────────────────────────────────
+  // Popup con la cadena A (principal) → … → B (seleccionada), calculada por
+  // el servidor con el motor de parentescos de webtrees.
+  const kinshipPopup = new FormPopup();
+  let kinController = null;
+  let kinLastData = null;
+
+  const saveKinshipImage = (data) => {
+    toastCenter.show({ id: 'itree-export', text: t('preparingImage'), state: 'loading' });
+    buildKinshipSvg(data).then((out) => {
+      toastCenter.dismiss('itree-export');
+      const file = `parentesco-${safeFilename(data.from.name)}-${safeFilename(data.to.name)}.png`;
+      downloadPng(out.svg, out.width, out.height, file);
+    });
+  };
+
+  const openKinshipPopup = (xref) => {
+    const url = new URL(relationshipUrl, window.location.origin);
+    url.searchParams.set('xref', rootXref);
+    url.searchParams.set('xref2', xref);
+    const key = url.toString();
+
+    const body = document.createElement('div');
+    body.className = 'itree-kin';
+    kinLastData = null;
+
+    const paint = (data) => {
+      kinLastData = data;
+      body.innerHTML = renderKinship(data);
+    };
+    const fail = () => {
+      body.innerHTML = `<p class="itree-kin__msg">${escapeHtml(t('kinshipError'))}</p>`
+        + '<button type="button" class="itree-panel__retry" data-itree-kin-retry>'
+        + `${escapeHtml(t('retry'))}</button>`;
+    };
+    const load = () => {
+      if (KIN_CACHE.has(key)) {
+        paint(KIN_CACHE.get(key));
+        return;
+      }
+      body.innerHTML = `<p class="itree-kin__loading">${escapeHtml(t('loading'))}</p>`;
+      kinController = ('AbortController' in window) ? new AbortController() : null;
+      const init = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+      if (kinController) {
+        init.signal = kinController.signal;
+      }
+      fetch(key, init)
+        .then((r) => {
+          if (!r.ok) {
+            throw new Error(`HTTP ${r.status}`);
+          }
+          return r.json();
+        })
+        .then((data) => {
+          cacheKin(key, data);
+          if (kinshipPopup.isOpen()) {
+            paint(data);
+          }
+        })
+        .catch((err) => {
+          if (err.name === 'AbortError' || !kinshipPopup.isOpen()) {
+            return;
+          }
+          fail();
+        });
+    };
+
+    body.addEventListener('click', (e) => {
+      if (e.target.closest('[data-itree-kin-retry]')) {
+        load();
+        return;
+      }
+      const jump = e.target.closest('[data-itree-kin-jump]');
+      if (jump) {
+        kinshipPopup.close();
+        // center: la persona puede no estar en el grafo todavía (mismo gesto
+        // que elegir un resultado de búsqueda).
+        selectIndividual(jump.getAttribute('data-xref'), jump.getAttribute('data-label') || '', { center: true });
+        return;
+      }
+      if (e.target.closest('[data-itree-kin-save]') && kinLastData) {
+        saveKinshipImage(kinLastData);
+      }
+    });
+
+    kinshipPopup.open({
+      title: t('kinshipTitle'),
+      content: body,
+      // Cerrar en «Cargando…» DEBE abortar el fetch (race del modal).
+      onRequestClose: () => {
+        if (kinController) {
+          kinController.abort();
+        }
+        return true;
+      },
+    });
+    load();
+  };
+
   const fallbackCopy = (text) => {
     try {
       const ta = document.createElement('textarea');
@@ -1374,6 +2106,23 @@ function mountShell(shellEl, options = {}) {
   // solely when onAddMedia exists.
   if (operations) {
     renderer.onAddMedia = (node) => operations.addMedia(node.id, node.label);
+    // Hueco «Añadir padre/madre» sobre un ancestro sin padres: con rol (los
+    // placeholders del pedigrí lo traen) va directo al alta; sin rol, menú.
+    renderer.onAddParents = (node, clientX, clientY) => {
+      const child = mergedGraph && mergedGraph.nodes
+        ? mergedGraph.nodes.find((n) => n.id === node.childId)
+        : null;
+      const childLabel = child ? child.label : '';
+      if (node.role === 'father' || node.role === 'mother') {
+        operations.addRelative(node.childId, node.role, childLabel);
+        return;
+      }
+      // eslint-disable-next-line no-use-before-define
+      openTreeMenu(childLabel, [
+        { label: t('addFather'), run: () => operations.addRelative(node.childId, 'father', childLabel) },
+        { label: t('addMother'), run: () => operations.addRelative(node.childId, 'mother', childLabel) },
+      ], clientX, clientY);
+    };
   }
 
   // ── Contextual popovers (add-relative "+", relation lines) ──────
@@ -1815,6 +2564,20 @@ function mountShell(shellEl, options = {}) {
           });
         }
       }
+      // Estado de la pareja: marcar el divorcio de una unión existente.
+      if (edge.kind === 'SPOUSE' && famId) {
+        const famData = mergedGraph && mergedGraph.families
+          ? mergedGraph.families.find((f) => f.id === famId)
+          : null;
+        const alreadyDiv = !!(famData && famData.marriage && famData.marriage.status === 'DIV');
+        if (!alreadyDiv) {
+          const coupleLabel = ends.filter((x) => !isPhantom(x)).map(labelOf).join(' × ');
+          items.push({
+            label: t('markDivorce'),
+            run: () => operations.markDivorce(anchors, famId, coupleLabel),
+          });
+        }
+      }
       if (edge.kind === 'SPOUSE' && childless && real.length === ends.length) {
         // A childless union can be deleted whole; with children you pick
         // which member leaves, so no filiation is silently dropped.
@@ -2069,7 +2832,9 @@ function mountShell(shellEl, options = {}) {
   }
 
   // ── Control «Generaciones» de la barra ──────────────────────────
-  // Cara visible del nivel de parentesco: slider 1..5+ y «Mostrar primos».
+  // Cara visible del nivel de parentesco: slider 1..5+. (El check «Mostrar
+  // primos» se retiró: la poda de ascendencia colateral ya decide qué
+  // parientes se ven y ambos controles se contradecían.)
   // Los selects antiguos del panel de opciones quedan ocultos como almacén:
   // este control los escribe y dispara su change (recarga + preferencias).
   const gensWrap = shellEl.querySelector('[data-itree-gens]');
@@ -2077,15 +2842,42 @@ function mountShell(shellEl, options = {}) {
   const gensPop = shellEl.querySelector('[data-itree-gens-pop]');
   const gensValue = shellEl.querySelector('[data-itree-gens-value]');
   const gensRange = shellEl.querySelector('[data-itree-gens-range]');
-  const gensSib = shellEl.querySelector('[data-itree-gens-sib]');
+
+  const gensTitle = shellEl.querySelector('[data-itree-gens-title]');
+  const gensMarks = shellEl.querySelector('[data-itree-gens-marks]');
+  const gensTitleTree = gensTitle ? gensTitle.textContent : '';
+  const gensMarksTree = gensMarks ? gensMarks.innerHTML : '';
 
   const gensFromLevel = () => {
     const lvl = parseInt(linkLevel.value, 10) || 0;
     return (lvl >= 1 && lvl <= 4) ? lvl : 5;
   };
+  // El chip «Generaciones» cambia de significado en pedigrí: controla la
+  // profundidad de ancestros (pedDepth 2..6 → 3..7 generaciones visibles).
   const syncGensUi = () => {
     if (!gensWrap) {
       return;
+    }
+    if (viewMode === 'pedigree') {
+      if (gensTitle) {
+        gensTitle.textContent = t('gensAncestorsTitle');
+      }
+      if (gensMarks) {
+        gensMarks.innerHTML = '<span>3</span><span>4</span><span>5</span><span>6</span><span>7</span>';
+      }
+      if (gensRange) {
+        gensRange.value = String(pedDepth - 1);
+      }
+      if (gensValue) {
+        gensValue.textContent = String(pedDepth + 1);
+      }
+      return;
+    }
+    if (gensTitle) {
+      gensTitle.textContent = gensTitleTree;
+    }
+    if (gensMarks) {
+      gensMarks.innerHTML = gensMarksTree;
     }
     const v = gensFromLevel();
     if (gensRange) {
@@ -2093,9 +2885,6 @@ function mountShell(shellEl, options = {}) {
     }
     if (gensValue) {
       gensValue.textContent = v >= 5 ? '5+' : String(v);
-    }
-    if (gensSib) {
-      gensSib.checked = includeSiblings.checked;
     }
   };
   const closeGens = () => {
@@ -2121,25 +2910,113 @@ function mountShell(shellEl, options = {}) {
       gensRange.addEventListener('input', () => {
         const v = parseInt(gensRange.value, 10) || 4;
         if (gensValue) {
-          gensValue.textContent = v >= 5 ? '5+' : String(v);
+          // En pedigrí el valor mostrado son las generaciones visibles.
+          if (viewMode === 'pedigree') {
+            gensValue.textContent = String(v + 2);
+          } else {
+            gensValue.textContent = v >= 5 ? '5+' : String(v);
+          }
         }
       });
       gensRange.addEventListener('change', () => {
         const v = parseInt(gensRange.value, 10) || 4;
+        if (viewMode === 'pedigree') {
+          pedDepth = v + 1;
+          // eslint-disable-next-line no-use-before-define
+          savePrefs();
+          loadGraph().then((g) => {
+            if (g) {
+              renderer.refit(currentXref);
+            }
+          });
+          syncGensUi();
+          return;
+        }
         linkLevel.value = String(v >= 5 ? 6 : v);
         linkLevel.dispatchEvent(new Event('change', { bubbles: true }));
         syncGensUi();
       });
     }
-    if (gensSib) {
-      gensSib.addEventListener('change', () => {
-        includeSiblings.checked = gensSib.checked;
-        includeSiblings.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-    }
   }
 
   const optionsWrap = shellEl.querySelector('[data-itree-options]');
+  // Tooltips estilizados: los title nativos de barra y botonera pasan a
+  // data-tip (CSS ::after inmediato); el title se retira para no duplicar.
+  shellEl.querySelectorAll('.itree-fs__bar [title], .itree-fs__zoom [title]').forEach((el2) => {
+    el2.setAttribute('data-tip', el2.getAttribute('title'));
+    el2.removeAttribute('title');
+  });
+
+  // ── Tema claro/oscuro ────────────────────────────────────────────
+  // Sigue el tema del sistema operativo hasta que el usuario lo fuerce con
+  // el botón (persistente en el navegador). La clase va en <body> porque
+  // los popups/menús/toasts se montan como overlays fuera del shell.
+  const THEME_KEY = 'itree:theme';
+  const themeBtn = shellEl.querySelector('[data-itree-theme]');
+  const themeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  const applyTheme = (light, animate = false) => {
+    // Cross-fade de 500ms al conmutar (clase temporal que activa las
+    // transiciones de color): sin ella el salto era muy brusco.
+    const reduced = window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (animate && !reduced) {
+      document.body.classList.add('itree-theme-fading');
+      window.setTimeout(() => document.body.classList.remove('itree-theme-fading'), 560);
+    }
+    document.body.classList.toggle('itree-theme-light', !!light);
+    if (themeBtn) {
+      const label = light ? t('themeToDark') : t('themeToLight');
+      themeBtn.setAttribute('aria-label', label);
+      themeBtn.setAttribute('aria-checked', light ? 'true' : 'false');
+      themeBtn.setAttribute('data-tip', label);
+    }
+  };
+  let storedTheme = null;
+  try {
+    storedTheme = window.localStorage.getItem(THEME_KEY);
+  } catch (err) {
+    // sin almacenamiento: se sigue al sistema
+  }
+  applyTheme(storedTheme ? storedTheme === 'light' : !!(themeMq && themeMq.matches));
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const light = !document.body.classList.contains('itree-theme-light');
+      applyTheme(light, true);
+      try {
+        window.localStorage.setItem(THEME_KEY, light ? 'light' : 'dark');
+      } catch (err) {
+        // sin almacenamiento: el cambio vale para esta sesión
+      }
+    });
+  }
+  const onThemeMq = (e) => {
+    let s = null;
+    try {
+      s = window.localStorage.getItem(THEME_KEY);
+    } catch (err) {
+      s = null;
+    }
+    if (!s) {
+      applyTheme(e.matches);
+    }
+  };
+  if (themeMq && themeMq.addEventListener) {
+    themeMq.addEventListener('change', onThemeMq);
+  }
+
+  // Desplegable de vistas (junto al contador): cierre compartido por el
+  // click-fuera, la cascada de Escape y la elección de una opción.
+  const closeViews = () => {
+    if (viewsPop && !viewsPop.hidden) {
+      viewsPop.hidden = true;
+      if (viewsToggle) {
+        viewsToggle.setAttribute('aria-expanded', 'false');
+      }
+      return true;
+    }
+    return false;
+  };
+
   const onDocClick = (e) => {
     if (searchWrap && !searchWrap.contains(e.target)) {
       hideSearch();
@@ -2149,6 +3026,13 @@ function mountShell(shellEl, options = {}) {
     }
     if (gensWrap && !gensWrap.contains(e.target)) {
       closeGens();
+    }
+    if (pkidsEl && !pkidsEl.contains(e.target) && Date.now() - pkidsOpenedAt > 300) {
+      closePkids();
+    }
+    const viewsWrap = shellEl.querySelector('[data-itree-views]');
+    if (viewsWrap && !viewsWrap.contains(e.target)) {
+      closeViews();
     }
     if (optionsWrap && !optionsWrap.contains(e.target)
         && shellEl.classList.contains('itree-fs--options-open')) {
@@ -2397,6 +3281,21 @@ function mountShell(shellEl, options = {}) {
         copyPersonLink(currentXref);
         return;
       }
+      const kin = e.target.closest('[data-itree-kinship]');
+      if (kin) {
+        e.preventDefault();
+        openKinshipPopup(currentXref);
+        return;
+      }
+      const fanRe = e.target.closest('[data-itree-fan-recenter]');
+      if (fanRe) {
+        e.preventDefault();
+        selectIndividual(
+          fanRe.getAttribute('data-xref'),
+          currentDetail ? currentDetail.name : '',
+        );
+        return;
+      }
       const rel = e.target.closest('[data-itree-rel][data-xref]');
       if (!rel) {
         return;
@@ -2406,21 +3305,78 @@ function mountShell(shellEl, options = {}) {
     });
   }
 
+  // Cambiar el alcance de generaciones NO cambia de rama: el árbol sigue
+  // anclado a su principal vigente. Subir el nivel CONCATENA los parientes
+  // nuevos (nadie se mueve); bajarlo poda a los que exceden (el resto queda
+  // clavado). Fuera del modo árbol se mantiene la recarga clásica.
+  let prevLinkLevel = parseInt(linkLevel.value, 10) || 0;
   linkLevel.addEventListener('change', () => {
     updateLevelControlsVisibility();
-    loadGraph();
+    const lvl = parseInt(linkLevel.value, 10) || 0;
+    if (viewMode === 'tree') {
+      reloadKeepRoot(lvl > prevLinkLevel);
+    } else {
+      freshLoad();
+    }
+    prevLinkLevel = lvl;
   });
+  if (viewsToggle && viewsPop) {
+    viewsToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = viewsPop.hidden;
+      viewsPop.hidden = !open;
+      viewsToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  }
+  viewChips.forEach((chip) => {
+    if (chip.tagName !== 'BUTTON') {
+      return; // la opción «Lista» es un enlace normal
+    }
+    chip.addEventListener('click', () => {
+      closeViews();
+      if (chip.dataset.itreeView !== viewMode) {
+        setViewMode(chip.dataset.itreeView);
+      }
+    });
+  });
+  if (fanGensSelect) {
+    fanGensSelect.addEventListener('change', () => {
+      fanGens = Number(fanGensSelect.value) || 6;
+      // eslint-disable-next-line no-use-before-define
+      savePrefs();
+      if (viewMode === 'fan') {
+        fanLoad(fanCenterXref);
+      }
+    });
+  }
   // A real refresh: drop both caches first, or a cache-first loadGraph would
   // just repaint the stale snapshot (e.g. edits made by another user).
   refreshBtn.addEventListener('click', () => {
     TreeRenderer.clearGraphCache();
     DETAIL_CACHE.clear();
-    loadGraph().then(() => loadDetail(currentXref));
+    KIN_CACHE.clear();
+    if (viewMode === 'fan') {
+      fanLoad(fanCenterXref).then(() => loadDetail(currentXref));
+      return;
+    }
+    // Refresh = estado por defecto del root actual: se permite repodar.
+    renderer.lastPrunedRoot = null;
+    freshLoad().then(() => loadDetail(currentXref));
   });
-  ancestorDepth.addEventListener('change', loadGraph);
-  descendantDepth.addEventListener('change', loadGraph);
-  includeSiblings.addEventListener('change', loadGraph);
-  showPhotos.addEventListener('change', loadGraph);
+  // Cambiar una opción tampoco es cambiar de rama: recarga sobre el root
+  // vigente (posiciones congeladas: nadie se mueve). El botón Refresh sigue
+  // siendo el único gesto que re-enraíza en el seleccionado a propósito.
+  const optionReload = () => {
+    if (viewMode === 'tree') {
+      reloadKeepRoot(false);
+    } else {
+      freshLoad();
+    }
+  };
+  ancestorDepth.addEventListener('change', optionReload);
+  descendantDepth.addEventListener('change', optionReload);
+  includeSiblings.addEventListener('change', optionReload);
+  showPhotos.addEventListener('change', optionReload);
 
   let onFsChange = null;
   if (fullscreenBtn) {
@@ -2443,19 +3399,26 @@ function mountShell(shellEl, options = {}) {
     };
     document.addEventListener('fullscreenchange', onFsChange);
   }
-  zoomInBtn.addEventListener('click', () => renderer.zoomIn());
-  zoomOutBtn.addEventListener('click', () => renderer.zoomOut());
+  zoomInBtn.addEventListener('click', () => activeView().zoomIn());
+  zoomOutBtn.addEventListener('click', () => activeView().zoomOut());
   if (centerBtn) {
     // Re-encuadre completo, no solo centrado: tras perderse haciendo zoom o
-    // tras un resize, este botón devuelve una vista legible de golpe.
-    centerBtn.addEventListener('click', () => renderer.refit(currentXref));
+    // tras un resize, este botón devuelve la vista legible — con el mismo
+    // deslizamiento suave del cambio de persona.
+    centerBtn.addEventListener('click', () => {
+      if (viewMode === 'fan') {
+        ensureFanRenderer().refit();
+      } else {
+        renderer.glideRefit(currentXref);
+      }
+    });
   }
 
   const rootName = () => (rootLabelEl ? rootLabelEl.textContent : '') || 'arbol';
   // buildExportSvg ahora incrusta las fotos (async): toast de progreso
   // mientras prepara, y las descargas salen con retratos de verdad.
   const runExport = (kind) => {
-    const pending = renderer.buildExportSvg(moduleCss());
+    const pending = activeView().buildExportSvg(moduleCss());
     if (!pending) {
       return;
     }
@@ -2518,6 +3481,28 @@ function mountShell(shellEl, options = {}) {
       }
       return;
     }
+    // Pan con las flechas y zoom con +/− cuando el foco está en el lienzo
+    // (no en campos, menús, panel ni popups) — paridad MyHeritage.
+    const PAN_KEYS = {
+      ArrowLeft: [90, 0], ArrowRight: [-90, 0], ArrowUp: [0, 90], ArrowDown: [0, -90],
+    };
+    if (PAN_KEYS[e.key] || e.key === '+' || e.key === '=' || e.key === '-') {
+      const busy = (e.target.closest && e.target.closest(
+        'input, select, textarea, .itree-form-popup, .itree-menu, .itree-panel,'
+        + ' .itree-fs__gens-pop, .itree-fs__search, .itree-fs__controls, .itree-onboard',
+      )) || document.querySelector('.itree-form-popup');
+      if (!busy) {
+        if (PAN_KEYS[e.key]) {
+          activeView().panBy(PAN_KEYS[e.key][0], PAN_KEYS[e.key][1]);
+        } else if (e.key === '-') {
+          activeView().zoomOut();
+        } else {
+          activeView().zoomIn();
+        }
+        e.preventDefault();
+      }
+      return;
+    }
     if (e.key !== 'Escape') {
       return;
     }
@@ -2535,6 +3520,9 @@ function mountShell(shellEl, options = {}) {
     // Cascada: Escape cierra lo abierto (leyenda, resultados de búsqueda)
     // ANTES de cerrar el shell — pulsarlo «para cerrar ese cuadrito» expulsaba
     // del árbol entero.
+    if (closeViews()) {
+      return;
+    }
     if (closeGens()) {
       return;
     }
@@ -2567,7 +3555,7 @@ function mountShell(shellEl, options = {}) {
   // Seed the trail with the root before the first paint so the breadcrumbs and
   // arrows are correct from the start.
   const rootLabel = (rootLabelEl && rootLabelEl.textContent.trim()) || '';
-  trail = [{ xref: rootXref, label: rootLabel }];
+  trail = [{ xref: rootXref, label: rootLabel, mode: 'reroot' }];
   pos = 0;
 
   updateLevelControlsVisibility();
@@ -2575,7 +3563,20 @@ function mountShell(shellEl, options = {}) {
   // ── Preferencias del usuario persistidas (por árbol) ────────────
   // Sin esto, cada visita volvía a los valores de fábrica: fotos, nivel de
   // familia y generaciones se reconfiguraban a mano una y otra vez.
-  const PREFS_KEY = `itree:prefs:${shellEl.dataset.treeUrl || 'tree'}`;
+  // La clave es POR ÁRBOL: treeUrl trae el xref de la persona y sin quitarlo
+  // cada persona guardaba SUS prefs (abrir con otra restauraba vista/nivel
+  // viejos y parecía que el árbol «cambiaba solo»).
+  const PREFS_KEY = (() => {
+    try {
+      const u = new URL(shellEl.dataset.treeUrl || 'tree', window.location.origin);
+      u.searchParams.delete('xref');
+      return `itree:prefs:${u.toString()}`;
+    } catch (err) {
+      return `itree:prefs:${shellEl.dataset.treeUrl || 'tree'}`;
+    }
+  })();
+  const parentGhostsBox = shellEl.querySelector('[data-itree-parent-placeholders]');
+  let startView = 'tree';
   const savePrefs = () => {
     try {
       window.localStorage.setItem(PREFS_KEY, JSON.stringify({
@@ -2585,14 +3586,43 @@ function mountShell(shellEl, options = {}) {
         sib: includeSiblings.checked,
         photos: showPhotos.checked,
         scale: renderer.config.fontScale || 1,
+        ghosts: parentGhostsBox ? parentGhostsBox.checked : true,
+        view: viewMode,
+        fanGens,
+        pedDepth,
       }));
     } catch (err) {
       // Sin almacenamiento: la sesión funciona igual, solo no se recuerda.
     }
   };
+  if (parentGhostsBox) {
+    parentGhostsBox.addEventListener('change', () => {
+      renderer.setParentPlaceholders(parentGhostsBox.checked);
+      savePrefs();
+    });
+  }
   try {
     const saved = JSON.parse(window.localStorage.getItem(PREFS_KEY) || 'null');
     if (saved) {
+      if (saved.ghosts !== undefined && parentGhostsBox) {
+        parentGhostsBox.checked = !!saved.ghosts;
+        renderer.config.parentPlaceholders = !!saved.ghosts;
+      }
+      if (saved.fanGens !== undefined && fanGensSelect) {
+        fanGens = Math.min(10, Math.max(4, Number(saved.fanGens) || 6));
+        fanGensSelect.value = String(fanGens);
+      }
+      if (saved.pedDepth >= 2 && saved.pedDepth <= 6) {
+        pedDepth = saved.pedDepth;
+      }
+      if (saved.view === 'fan' || saved.view === 'pedigree') {
+        // Solo si el administrador mantiene esa vista habilitada (la opción
+        // existe en el desplegable); si no, arranque en árbol.
+        const enabled = [...viewChips].some((c) => c.dataset.itreeView === saved.view);
+        if (enabled) {
+          startView = saved.view;
+        }
+      }
       if (saved.level !== undefined) {
         linkLevel.value = String(saved.level);
       }
@@ -2629,6 +3659,9 @@ function mountShell(shellEl, options = {}) {
   const fontScaleWrap = shellEl.querySelector('[data-itree-fontscale]');
   const applyFontScale = (factor) => {
     renderer.setFontScale(factor);
+    if (fanRenderer) {
+      fanRenderer.setFontScale(factor);
+    }
     if (fontScaleWrap) {
       fontScaleWrap.querySelectorAll('button[data-scale]').forEach((b) => {
         b.setAttribute('aria-pressed', Number(b.dataset.scale) === renderer.config.fontScale ? 'true' : 'false');
@@ -2817,10 +3850,27 @@ function mountShell(shellEl, options = {}) {
     });
   }
 
-  const ready = loadGraph();
+  // Arranque: si las prefs dejaron al usuario en abanico o pedigrí, se abre
+  // directamente esa vista (sin cargar el árbol de fondo).
+  let ready;
+  if (startView !== 'tree') {
+    currentXref = rootXref;
+    ready = setViewMode(startView);
+  } else {
+    ready = freshLoad();
+  }
   // Once the graph is up, select the root: highlights it, loads its detail and
   // opens the panel (currentXref already equals rootXref, so no graph reload).
   ready.then(() => {
+    if (viewMode === 'fan') {
+      // El abanico ya está pintado; solo selección inicial + panel.
+      fanSelect(rootXref);
+      return;
+    }
+    if (viewMode === 'pedigree') {
+      selectIndividual(rootXref, '', {});
+      return;
+    }
     // Compact stages: lift the zoom to a legible card size BEFORE the root
     // selection centers on it — the first view is the root's neighbourhood,
     // not the whole tree shrunk to confetti.
@@ -2868,6 +3918,13 @@ function mountShell(shellEl, options = {}) {
     }
     if (window.visualViewport && onVvResize) {
       window.visualViewport.removeEventListener('resize', onVvResize);
+    }
+    closePkids();
+    if (themeMq && themeMq.removeEventListener) {
+      themeMq.removeEventListener('change', onThemeMq);
+    }
+    if (fanRenderer) {
+      fanRenderer.dispose();
     }
     renderer.dispose();
   };

@@ -479,7 +479,7 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     align-items: center;
     gap: 0.7rem;
     min-width: 0;
-    margin-right: auto; // push search/legend/options to the far right
+    flex: none; // el helm (flex 1) es quien reparte el espacio central
   }
 
   &__brand-title {
@@ -496,29 +496,49 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     @media (max-width: 720px), (pointer: coarse) and (max-height: 500px) { display: none; }
   }
 
+  // Contador «X de Y personas» junto al título del árbol.
+  &__count {
+    flex: none;
+    padding: 0.18rem 0.6rem;
+    font-size: 0.74rem;
+    font-variant-numeric: tabular-nums;
+    color: rgba(#f3ead4, 0.75);
+    white-space: nowrap;
+    background: rgba(#f3ead4, 0.07);
+    border: 1px solid rgba(#f3ead4, 0.14);
+    border-radius: 999px;
+
+    @media (max-width: 720px), (pointer: coarse) and (max-height: 500px) { display: none; }
+  }
+
   // ── History helm: centred back · name · forward ────────────────
-  // Absolutely centred in the viewport (independent of the brand/right
-  // cluster widths); the arrows flank the current person's fixed-width name.
+  // Hijo flex normal centrado entre los dos clústeres: el centrado absoluto
+  // anterior solapaba con el desplegable de vistas en anchos medios (el
+  // nombre interceptaba los clicks del botón).
   &__helm {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
     display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
     align-items: center;
     justify-content: center;
     gap: 0.85rem;
-    max-width: 46vw;
 
     .itree-fs__navbtn {
+      flex: none;
       width: 42px;
       height: 42px;
       border-radius: 50%;
     }
 
     .itree-fs__root {
-      flex: 0 0 auto;
+      flex: 0 1 auto;
+      min-width: 0;
       text-align: center;
-      width: clamp(160px, 24vw, 300px); // fixed size: most names fit, long ones ellipsise
+      max-width: clamp(160px, 24vw, 300px); // most names fit, long ones ellipsise
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
   }
 
@@ -642,8 +662,18 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__search {
     position: relative;
     flex: 0 1 240px;
+    // En barras apretadas el campo encoge hasta quedarse en la lupa; al
+    // enfocarlo (o con resultados abiertos) recupera su ancho completo.
+    min-width: 46px;
     display: flex;
     align-items: center;
+    transition: flex-basis 0.15s ease, min-width 0.15s ease;
+
+    &:focus-within,
+    &:has(.itree-fs__search-results:not([hidden])) {
+      flex: 0 0 250px;
+      min-width: 250px;
+    }
   }
 
   &__search-icon {
@@ -676,8 +706,11 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__search-results {
     position: absolute;
     top: calc(100% + 6px);
-    left: 0;
+    // Anclado a la derecha con ancho mínimo propio: los resultados nunca
+    // heredan un campo encogido (nombres cortados en columnas de 60px).
+    left: auto;
     right: 0;
+    min-width: 310px;
     z-index: 6;
     max-height: 320px;
     overflow-y: auto;
@@ -711,6 +744,9 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   &__stage {
     position: relative;
     flex: 1 1 auto;
+    // Sin esto, el min-content de un hijo alto impide encoger el stage en
+    // ventanas muy bajas y la botonera (anclada a su bottom) cae fuera.
+    min-height: 0;
     // clip, not hidden: hidden still lets focus()/scrollIntoView scroll the
     // box programmatically, which shifts the whole shell and never restores.
     overflow: clip;
@@ -743,32 +779,49 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
     right: 16px;
     bottom: 16px;
     display: flex;
-    // Horizontal row: the edit-toast stack grows upward from just above this
-    // corner, so the controls stay low and never get covered.
+    // Píldora única con separadores (estilo MyHeritage). Horizontal: the
+    // edit-toast stack grows upward from just above this corner.
     flex-direction: row;
     align-items: center;
-    gap: 0.45rem;
-    z-index: 2;
+    gap: 0;
+    padding: 4px;
+    background: rgba(15, 20, 27, 0.78);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
 
     button {
       display: grid;
       place-items: center;
-      width: 40px;
-      height: 40px;
-      font-size: 1.25rem;
+      width: 42px;
+      height: 36px;
+      font-size: 1.2rem;
       line-height: 1;
       color: #d5dde5;
-      background: rgba(15, 20, 27, 0.72);
-      backdrop-filter: blur(8px);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 12px;
+      background: transparent;
+      border: 0;
+      border-radius: 999px;
       cursor: pointer;
-      transition: color 0.15s ease, border-color 0.15s ease;
+      transition: color 0.15s ease, background 0.15s ease;
 
       &:hover,
       &:focus-visible {
         color: $brass-strong;
-        border-color: rgba(217, 164, 65, 0.55);
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      + button {
+        position: relative;
+
+        &::before {
+          content: '';
+          position: absolute;
+          left: 0;
+          top: 9px;
+          bottom: 9px;
+          width: 1px;
+          background: rgba(255, 255, 255, 0.14);
+        }
       }
     }
   }
@@ -984,6 +1037,13 @@ $serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgi
   }
 
   &__life {
+    font-size: 0.85rem;
+    color: #93a1b0;
+  }
+
+  // Años de vida y edad bajo el nombre («1950-2020 · Falleció a los 70 años»).
+  &__sub {
+    margin: 0.15rem 0 0;
     font-size: 0.85rem;
     color: #93a1b0;
   }
@@ -1755,6 +1815,54 @@ $sex-colors: (
     opacity: 1;
   }
 
+  // Píldora «desplegar ascendencia» (MyHeritage): fija sobre el borde
+  // superior de la tarjeta, con dos nodos en miniatura unidos — «aquí hay
+  // más árbol». Pulsar re-enraiza en la persona.
+  .itree-card-morepill {
+    cursor: pointer;
+
+    &__hit {
+      fill: transparent;
+      pointer-events: all;
+    }
+
+    &__bg {
+      fill: #eef1f5;
+      stroke: #aeb9c6;
+      stroke-width: 1.2;
+      transition: fill 0.15s ease, stroke 0.15s ease;
+    }
+
+    &__node {
+      fill: #8fa0b5;
+      transition: fill 0.15s ease;
+      pointer-events: none;
+    }
+
+    &__link {
+      fill: none;
+      stroke: #8fa0b5;
+      stroke-width: 1.6;
+      pointer-events: none;
+    }
+
+    &:hover .itree-card-morepill__bg,
+    &:focus-visible .itree-card-morepill__bg {
+      fill: #d9a441;
+      stroke: #b8860b;
+    }
+
+    &:hover .itree-card-morepill__node,
+    &:focus-visible .itree-card-morepill__node {
+      fill: #201603;
+    }
+
+    &:hover .itree-card-morepill__link,
+    &:focus-visible .itree-card-morepill__link {
+      stroke: #201603;
+    }
+  }
+
   .itree-implex-badge {
     font-size: 12px;
     fill: #5f6b79; // ≥4.5:1 sobre la tarjeta clara (antes #8a93a0 ≈3.5:1)
@@ -1769,6 +1877,22 @@ $sex-colors: (
 
     &--M { fill: #3b6ea5; }
     &--F { fill: #b5487a; }
+  }
+
+  // Cumpleaños próximo: tarta en la esquina superior derecha de la tarjeta.
+  .itree-fest {
+    pointer-events: none;
+
+    &__bg {
+      fill: #fff7e0;
+      stroke: #d9a441;
+      stroke-width: 1.4;
+    }
+
+    &__icon {
+      font-size: 12px;
+      user-select: none;
+    }
   }
 
   // Foco de teclado visible en las tarjetas (ahora son focusables).
@@ -1794,6 +1918,7 @@ $sex-colors: (
       }
     }
   }
+
 
   // Persona inicial (raíz de la entrada): marcador ESTABLE, independiente de
   // la selección — contorno dorado fijo sin animación. La leyenda lo anuncia
@@ -1872,8 +1997,39 @@ $sex-colors: (
       pointer-events: none;
     }
 
+    // Variante lejana: «+» pequeño y elegante (blanco roto con dorado) en la
+    // parte baja de la tarjeta, cuando la píldora con texto ya no cabe.
+    &__hit {
+      fill: transparent;
+      pointer-events: all;
+    }
+
+    &__ring {
+      fill: #fdfaf1;
+      stroke: $brass;
+      stroke-width: 1.6;
+      transition: fill 0.12s ease;
+    }
+
+    &__plus {
+      fill: none;
+      stroke: #8a6d1f;
+      stroke-width: 2.4;
+      stroke-linecap: round;
+      pointer-events: none;
+      transition: stroke 0.12s ease;
+    }
+
     &:hover .itree-card-create__bg {
       fill: $brass-strong;
+    }
+
+    &:hover .itree-card-create__ring {
+      fill: $brass;
+    }
+
+    &:hover .itree-card-create__plus {
+      stroke: #fff;
     }
   }
 
@@ -2473,6 +2629,797 @@ $sex-colors: (
 // (de lejos se emborronan y ensucian más de lo que aportan).
 .itree-svg--far .itree-sex-glyph {
   display: none;
+}
+
+// Insignia de matrimonio sobre la línea de pareja (año + estado, clicable).
+.itree-marr {
+  cursor: pointer;
+
+  &__bg {
+    fill: #fdfaf1;
+    stroke: #c8b98f;
+    stroke-width: 1.2;
+    transition: stroke 120ms ease;
+  }
+
+  &__text {
+    font-size: 9.5px;
+    font-weight: 600;
+    fill: #6b6046;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  &__ring {
+    fill: none;
+    stroke: #b39a5d;
+    stroke-width: 1.4;
+    pointer-events: none;
+  }
+
+  &__slash {
+    stroke: #b0563f;
+    stroke-width: 1.4;
+    pointer-events: none;
+  }
+
+  &--div &__text {
+    fill: #8a6a5c;
+  }
+
+  &--soon &__bg {
+    stroke: #d9a441;
+    stroke-width: 1.8;
+  }
+
+  &:hover &__bg,
+  &:focus-visible &__bg {
+    stroke: #d9a441;
+  }
+}
+
+// De lejos la insignia es ilegible y ensucia: fuera junto a los glifos.
+.itree-svg--far .itree-marr {
+  display: none;
+}
+
+// Unión con divorcio registrado: trazo discontinuo (la insignia lo tacha).
+.itree-edge--divorced {
+  stroke-dasharray: 7 5;
+}
+
+// ── Zoom semántico (MyHeritage) ────────────────────────────────────
+// Los textos (nombre/fechas) los gobierna el renderer por bandas — aquí
+// solo los adornos: de lejos (--far) caen glifos e insignias (reglas junto
+// a cada uno); en la banda final (--tiny) quedan la tarjeta y el retrato
+// (el «+» de los fantasmas se mantiene para poder seguir añadiendo).
+.itree-svg--tiny .itree-card-add,
+.itree-svg--tiny .itree-card-photo,
+.itree-svg--tiny .itree-implex-badge,
+.itree-svg--tiny .itree-fest,
+.itree-svg--tiny .itree-pcreate text,
+.itree-svg--tiny .itree-parrow {
+  display: none;
+}
+
+// ── Micro-interacciones (paquete MyHeritage) ───────────────────────
+// Fade-in del lienzo en cada re-root.
+@keyframes itree-canvas-in {
+  from { opacity: 0.25; }
+  to { opacity: 1; }
+}
+
+.itree-canvas-in {
+  animation: itree-canvas-in 0.22s ease-out;
+}
+
+// Hover que ELEVA la tarjeta (solo puntero fino: en táctil no hay hover).
+// ── FLIP: el árbol se reorganiza a la vista ──────────────────────
+// Las tarjetas supervivientes se deslizan de su posición vieja a la nueva
+// (offset inline puesto por runFlip); solo las tarjetas NUEVAS aparecen en
+// fundido. Las líneas se quedan visibles todo el tiempo: ocultarlas durante
+// el viaje resultaba un parpadeo molesto.
+.itree-flip {
+  transition: transform 0.5s cubic-bezier(0.3, 0.75, 0.3, 1) !important;
+}
+
+.itree-flip-in {
+  animation: itree-flipin 0.6s ease both;
+}
+
+@keyframes itree-flipin {
+  0% { opacity: 0; }
+  55% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .itree-flip { transition: none !important; }
+
+  .itree-flip-in { animation: none; }
+}
+
+@media (pointer: fine) {
+  .itree-node {
+    transition: transform 0.16s ease;
+  }
+
+  .itree-node:hover {
+    transform: translateY(-3px);
+  }
+
+  .itree-node:hover .itree-card {
+    filter: drop-shadow(0 8px 16px rgba(12, 22, 38, 0.32));
+  }
+}
+
+// Anillo de foco EFÍMERO: viaja de la tarjeta anterior a la nueva y se
+// desvanece al llegar (el marcador permanente es el glow de la selección).
+.itree-focusring {
+  pointer-events: none;
+  opacity: 1;
+  transition: transform 0.5s cubic-bezier(0.3, 0.75, 0.3, 1), opacity 0.28s ease;
+
+  rect {
+    fill: none;
+    stroke: #d9a441;
+    stroke-width: 2.5;
+    opacity: 0.85;
+  }
+
+  &--jump {
+    transition: opacity 0.28s ease;
+  }
+
+  &--fade {
+    opacity: 0;
+  }
+}
+
+// Deslizamiento del lienzo al centrar en la persona recién seleccionada.
+.itree-svg-glide {
+  transition: transform 0.48s cubic-bezier(0.3, 0.72, 0.3, 1) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .itree-focusring { transition: none; }
+  .itree-canvas-in { animation: none; }
+
+  .itree-node,
+  .itree-node:hover { transition: none; transform: none; }
+}
+
+// Tooltips estilizados e inmediatos para la barra y la botonera de zoom
+// (el title nativo tarda ~1s y no se puede estilizar).
+.itree-fs [data-tip] {
+  position: relative;
+
+  &::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    z-index: 90;
+    padding: 0.28rem 0.55rem;
+    font-size: 0.72rem;
+    font-weight: 500;
+    white-space: nowrap;
+    color: #f4ecda;
+    background: rgba(18, 24, 32, 0.96);
+    border: 1px solid rgba(217, 164, 65, 0.35);
+    border-radius: 7px;
+    opacity: 0;
+    transform: translateX(-50%) translateY(-3px);
+    pointer-events: none;
+    transition: opacity 0.14s ease 0.32s, transform 0.14s ease 0.32s;
+  }
+
+  &:hover::after,
+  &:focus-visible::after {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+// La botonera flotante muestra el tooltip por ARRIBA (no cabe debajo).
+.itree-fs .itree-fs__zoom [data-tip]::after {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
+// ── Vista Abanico ──────────────────────────────────────────────────
+// El svg del abanico convive oculto junto al del árbol; la clase de modo
+// del shell decide cuál se ve. Tokens de linaje propios (nunca del tema).
+.itree-fs {
+  --itree-fan-l4: #6f9bd1;
+  --itree-fan-l5: #74bd8b;
+  --itree-fan-l6: #e5a45e;
+  --itree-fan-l7: #d0797f;
+  --itree-fan-pat: #cfd9ec;
+  --itree-fan-mat: #f2ddc9;
+}
+
+.itree-fs__svg--fan {
+  display: none;
+  // En flujo, un svg con viewBox impone su razón de aspecto y ESTIRA el
+  // stage (overflow clip se come medio abanico): en absoluto ocupa
+  // exactamente el área visible y `meet` encuadra el abanico entero.
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #f4f1ea;
+  touch-action: none;
+}
+
+.itree-fs--fan {
+  .itree-fs__svg:not(.itree-fs__svg--fan) { display: none; }
+  .itree-fs__svg--fan { display: block; }
+
+  .itree-minimap,
+  [data-itree-gens],
+  [data-itree-level-controls] { display: none !important; }
+}
+
+// Conmutador de vistas: desplegable compacto junto al contador de personas.
+.itree-views {
+  position: relative;
+  flex: none;
+
+  &__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.32rem 0.75rem;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #e6ebf1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover,
+    &:focus-visible,
+    &[aria-expanded='true'] {
+      color: $brass-strong;
+      border-color: rgba(217, 164, 65, 0.55);
+    }
+  }
+
+  &__pop {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    min-width: 150px;
+    padding: 5px;
+    background: #141a22;
+    border: 1px solid rgba(217, 164, 65, 0.45);
+    border-radius: 10px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  }
+
+  &__item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.5rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
+    color: #e6ebf1;
+    text-align: left;
+    text-decoration: none;
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover,
+    &:focus-visible {
+      background: rgba(#f3ead4, 0.1);
+      color: $brass-strong;
+    }
+
+    &--on {
+      color: #201603;
+      background: linear-gradient(180deg, #e8b962 0%, #d9a441 100%);
+
+      &:hover,
+      &:focus-visible {
+        color: #201603;
+      }
+    }
+  }
+}
+
+// Vista Pedigrí: controles del árbol que no aplican.
+.itree-fs--pedigree {
+  .itree-fs__field--legacy,
+  .itree-fs__group--legacy,
+  .itree-fs__gens-sib { display: none; }
+}
+
+// Conectores del pedigrí (llaves hijo→progenitores), sin hit de arista.
+.itree-pedge {
+  pointer-events: none;
+}
+
+// Flechas de rama del pedigrí (borde derecho de las tarjetas).
+.itree-parrow {
+  cursor: pointer;
+
+  &__hit {
+    fill: transparent;
+  }
+
+  &__bg {
+    fill: #fdfaf1;
+    stroke: #b8926b;
+    stroke-width: 1.5;
+    transition: fill 120ms ease;
+  }
+
+  &__chev {
+    fill: none;
+    stroke: #7a5c3a;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  &:hover .itree-parrow__bg,
+  &:focus-visible .itree-parrow__bg {
+    fill: #f0e2c8;
+  }
+}
+
+// Placeholders «Añadir padre/madre» del pedigrí.
+.itree-pcreate {
+  cursor: pointer;
+
+  rect {
+    fill: rgba(255, 255, 255, 0.55);
+    stroke: #6f6244;
+    stroke-width: 1.4;
+    stroke-dasharray: 5 4;
+  }
+
+  text {
+    font-size: 13px;
+    font-weight: 600;
+    fill: #4f4738;
+    user-select: none;
+  }
+
+  &:hover rect,
+  &:focus-visible rect {
+    stroke: #d9a441;
+  }
+}
+
+// Popover de hijos de la raíz del pedigrí (hijo de <body>).
+.itree-pkids {
+  position: fixed;
+  z-index: 1060;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 6px;
+  color: #f4ecda;
+  background: #141a22;
+  border: 1px solid rgba(217, 164, 65, 0.45);
+  border-radius: 10px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+
+  &__item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.5rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
+    color: inherit;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      background: rgba(#f3ead4, 0.1);
+    }
+  }
+
+  &__dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+
+    &--M { background: #5b8fce; }
+    &--F { background: #d16a9c; }
+    &--U { background: #9385c4; }
+  }
+}
+
+// Selector de generaciones del abanico: chip visible solo en modo abanico.
+.itree-fs__fan-gens {
+  display: none;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.85rem;
+  color: #e6ebf1;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+
+  select {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+
+    option { color: #201603; }
+  }
+}
+
+.itree-fs--fan .itree-fs__fan-gens {
+  display: inline-flex;
+
+  // El número del select debe verse SIEMPRE (colapsaba a 0 de ancho en
+  // barras apretadas y el chip quedaba como «Generaciones:» a secas).
+  select {
+    min-width: 2.6rem;
+    text-align: center;
+  }
+}
+
+// Con el panel lateral abierto, el abanico se encuadra en el área que de
+// verdad se ve (el svg ocupaba también la franja bajo el panel y el
+// semicírculo quedaba descentrado y su leyenda tapada).
+@media (min-width: 721px) {
+  .itree-fs--fan.itree-fs--panel-open .itree-fs__svg--fan {
+    // width EXPLÍCITO: con width:auto el atributo width="100%" seguía
+    // midiendo el stage entero y el svg desbordaba por la derecha, tapando
+    // media pantalla y la botonera de zoom.
+    left: 340px;
+    width: calc(100% - 340px);
+  }
+}
+
+// La botonera de zoom/centrar/pantalla completa SIEMPRE por encima de los
+// lienzos (el svg del abanico es opaco y podía taparla).
+.itree-fs__zoom {
+  z-index: 8;
+}
+
+// Anchos intermedios (portátiles): la barra cede texto secundario antes de
+// desbordar por la derecha — dinámico de 4K a móvil.
+@media (max-width: 1400px) and (min-width: 721px) {
+  .itree-fs__bar {
+    gap: 0.55rem;
+  }
+
+  .itree-fs__gens-word {
+    display: none;
+  }
+
+  .itree-fs__brand-title {
+    max-width: 13ch;
+  }
+
+  .itree-fs__count {
+    display: none;
+  }
+}
+
+// Flecha de expansión parcial del borde del abanico.
+.itree-fan-expand {
+  cursor: pointer;
+
+  &__bg {
+    fill: #fdfaf1;
+    stroke: #b8926b;
+    stroke-width: 1.4;
+  }
+
+  &__icon {
+    fill: none;
+    stroke: #7a5c3a;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  &:hover .itree-fan-expand__bg {
+    fill: #f0e2c8;
+  }
+}
+
+.itree-fan-sector {
+  fill: #ddd;
+  stroke: #f4f1ea;
+  stroke-width: 2;
+  cursor: pointer;
+
+  &--pat { fill: var(--itree-fan-pat); }
+  &--mat { fill: var(--itree-fan-mat); }
+  &--l4 { fill: var(--itree-fan-l4); }
+  &--l5 { fill: var(--itree-fan-l5); }
+  &--l6 { fill: var(--itree-fan-l6); }
+  &--l7 { fill: var(--itree-fan-l7); }
+
+  &--selected {
+    stroke: #d4a017;
+    stroke-width: 3;
+  }
+
+  &--limited {
+    opacity: 0.75;
+  }
+
+  &--empty,
+  &--add {
+    fill: #fbfaf7;
+    stroke: #b9b2a4;
+    stroke-dasharray: 5 4;
+    stroke-width: 1.4;
+  }
+
+  &--empty { cursor: default; }
+
+  @media (pointer: fine) {
+    &:hover:not(.itree-fan-sector--empty) {
+      filter: brightness(1.05);
+    }
+  }
+}
+
+.itree-fan-name {
+  fill: #2f3437;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+
+.itree-fan-dates {
+  fill: #5a6068;
+  pointer-events: none;
+  user-select: none;
+}
+
+.itree-fan-center {
+  fill: #fff;
+  stroke: #d4a017;
+  stroke-width: 3;
+}
+
+.itree-fan-center-ring {
+  fill: none;
+  stroke: #d4a017;
+  stroke-width: 2;
+}
+
+// Icono «hacer centro del abanico» por sector: revelado con hover (o
+// siempre visible en táctil, capa móvil).
+.itree-fan-reroot {
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+
+  &__bg {
+    fill: #fff;
+    stroke: #d4a017;
+    stroke-width: 1.4;
+  }
+
+  &__icon {
+    fill: none;
+    stroke: #8a6d1f;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+  }
+
+  &:hover .itree-fan-reroot__bg {
+    fill: #d4a017;
+  }
+
+  &:hover .itree-fan-reroot__icon {
+    stroke: #fff;
+  }
+}
+
+[data-fan-xref]:hover .itree-fan-reroot,
+.itree-fan-reroot:focus-visible {
+  opacity: 1;
+}
+
+.itree-fan-center-group {
+  cursor: pointer;
+}
+
+.itree-fan-add-plus {
+  fill: #8a8474;
+  font-weight: 700;
+  pointer-events: none;
+  user-select: none;
+}
+
+.itree-fan-legend text {
+  fill: #2f3437;
+}
+
+// Botón «Centrar el abanico en esta persona», arriba del panel de detalle.
+.itree-fan-recenter {
+  display: block;
+  width: 100%;
+  margin: 0 0 0.8rem;
+  padding: 0.5rem 0.9rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #201603;
+  background: linear-gradient(180deg, #e8b962 0%, #d9a441 100%);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+// «¿Qué parentesco tenemos?»: cadena vertical de mini-tarjetas dentro del
+// popup (oscuro), con la relación de cada salto entre tarjetas.
+.itree-kin {
+  min-width: 320px;
+
+  &__phrase {
+    margin: 0 0 14px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    text-align: center;
+    color: #f4ecda;
+  }
+
+  &__chain {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    margin: 0;
+    padding: 4px 2px;
+    list-style: none;
+    max-height: min(60vh, 560px);
+    overflow-y: auto;
+  }
+
+  &__card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 12px;
+    font: inherit;
+    color: #f4ecda;
+    text-align: left;
+    background: rgba(#f3ead4, 0.06);
+    border: 1.5px solid rgba(#f3ead4, 0.22);
+    border-radius: 14px;
+    cursor: pointer;
+
+    &--static {
+      cursor: default;
+    }
+
+    &--root {
+      border-color: $brass;
+      border-width: 2.5px;
+    }
+
+    &--target {
+      border-color: #9db4cd;
+      border-width: 2.5px;
+    }
+
+    &:not(&--static):hover {
+      background: rgba(#f3ead4, 0.12);
+    }
+  }
+
+  &__avatar {
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    object-fit: cover;
+
+    &--none {
+      display: inline-block;
+    }
+
+    &--M { background: #e6f0fb; }
+    &--F { background: #fbe7f1; }
+    &--U { background: #eee9f7; }
+  }
+
+  &__texts {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  &__name {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__life {
+    font-size: 0.78rem;
+    opacity: 0.7;
+  }
+
+  &__link {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    min-height: 28px;
+    padding: 2px 0;
+    color: #cbbfa4;
+  }
+
+  &__arrow {
+    position: relative;
+    width: 2px;
+    height: 14px;
+    background: currentColor;
+    opacity: 0.45;
+
+    &::after {
+      content: '';
+      position: absolute;
+      bottom: -5px;
+      left: -4px;
+      border: 5px solid transparent;
+      border-top-color: currentColor;
+    }
+  }
+
+  &__rel {
+    font-size: 0.78rem;
+    font-style: italic;
+    opacity: 0.85;
+  }
+
+  &__note {
+    margin: 8px 0 0;
+    font-size: 0.78rem;
+    text-align: center;
+    opacity: 0.7;
+  }
+
+  &__msg {
+    margin: 8px 0;
+  }
+
+  &__loading {
+    margin: 16px 0;
+    text-align: center;
+  }
+
+  &__actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 14px;
+  }
 }
 
 // Punta de flecha de las líneas de descendencia (marker itree-arrow).
@@ -3763,6 +4710,23 @@ button.itree-edit {
     opacity: 0.92;
   }
 
+
+  // Y el icono de re-enraizar del abanico.
+  .itree-fan-reroot {
+    opacity: 0.92;
+  }
+
+  // Chips de vista: solo icono en pantallas estrechas.
+  .itree-views__label {
+    display: none;
+  }
+
+  .itree-views__chip {
+    min-width: 44px;
+    min-height: 40px;
+    justify-content: center;
+  }
+
   // Banda de toque más ancha para las líneas de relación editables.
   .itree-can-edit .itree-edge__hit {
     stroke-width: 26;
@@ -3776,6 +4740,35 @@ button.itree-edit {
     gap: 0.45rem;
     padding: 0.5rem 0.6rem;
     padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
+  }
+
+  // Desplegable de vistas: botón compacto con altura táctil; las opciones
+  // del panel conservan sus etiquetas (es un menú vertical, cabe de sobra).
+  .itree-views__btn {
+    min-height: 40px;
+    padding: 0.3rem 0.6rem;
+    font-size: 0.78rem;
+  }
+
+  .itree-views__item {
+    min-height: 44px;
+  }
+
+  // El helm cede espacio sin que sus flechas se derramen ENCIMA de los
+  // vecinos (un helm colapsado dejaba la flecha interceptando taps).
+  .itree-fs__helm {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  // Controles del abanico compactos (chip solo-número + botón corto).
+  .itree-fs__fan-gens span {
+    display: none;
+  }
+
+  .itree-fs__fan-color {
+    padding: 0.3rem 0.5rem;
+    font-size: 0.75rem;
   }
 
   .itree-fs__brand {
@@ -4101,6 +5094,15 @@ button.itree-edit {
     font-size: 16px; // iOS: no auto-zoom on focus
   }
 
+  // La cadena de parentesco cede a la altura del bottom sheet.
+  .itree-kin {
+    min-width: 0;
+
+    &__chain {
+      max-height: 52vh;
+    }
+  }
+
   .itree-form__row {
     flex-direction: column;
     gap: 0.7rem;
@@ -4162,4 +5164,409 @@ button.itree-edit {
   .itree-card {
     fill: #fff;
   }
+}
+
+// ════════════════════════════════════════════════════════════════
+//  Tema CLARO (estética MyHeritage): la clase vive en <body>
+//  (itree-theme-light) porque popups, menús y toasts se montan como
+//  overlays fuera del shell. El oscuro es el estilo base de arriba.
+// ════════════════════════════════════════════════════════════════
+
+// ── Interruptor de tema (sol ⇄ luna) ─────────────────────────────
+// Un interruptor de verdad: en oscuro está APAGADO (knob a la izquierda,
+// solo la luna); en claro está ENCENDIDO (knob a la derecha, solo el sol).
+// El astro vive DENTRO del knob y al cambiar rota y se funde con el otro
+// mientras el knob viaja con un pequeño rebote.
+.itree-themeswitch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 58px;
+  height: 30px;
+  padding: 0;
+  background: #1b2430;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.45s ease, border-color 0.45s ease;
+
+  &__knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    background: #38424f;
+    border-radius: 50%;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+    // Overshoot al llegar: vivo sin ser payaso.
+    transition:
+      transform 0.42s cubic-bezier(0.34, 1.45, 0.44, 1),
+      background 0.45s ease;
+    transform: translateX(0); // oscuro: interruptor apagado, a la izquierda
+  }
+
+  // Los dos astros superpuestos en el centro del knob: solo uno visible.
+  &__sun,
+  &__moon {
+    grid-area: 1 / 1;
+    transition: opacity 0.4s ease, transform 0.5s cubic-bezier(0.3, 0.75, 0.3, 1);
+  }
+
+  &__sun {
+    color: #fff;
+    opacity: 0;
+    transform: rotate(-120deg) scale(0.4);
+  }
+
+  &__moon {
+    color: #cfd8e2;
+    opacity: 1;
+    transform: rotate(0) scale(1);
+  }
+
+  &:hover,
+  &:focus-visible {
+    border-color: rgba(217, 164, 65, 0.7);
+  }
+}
+
+.itree-theme-light .itree-themeswitch {
+  background: #e4c980; // raíl encendido: dorado suave
+  border-color: #cfa952;
+
+  .itree-themeswitch__knob {
+    background: linear-gradient(180deg, #e8b962 0%, #d9a441 100%);
+    transform: translateX(28px); // claro: interruptor encendido, a la derecha
+  }
+
+  .itree-themeswitch__sun {
+    opacity: 1;
+    transform: rotate(0) scale(1);
+  }
+
+  .itree-themeswitch__moon {
+    opacity: 0;
+    transform: rotate(120deg) scale(0.4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .itree-themeswitch__knob,
+  .itree-themeswitch__sun,
+  .itree-themeswitch__moon { transition: none; }
+}
+
+// Cross-fade del cambio de tema: clase temporal en <body> mientras dura la
+// transición — fuera de ella no se paga el coste de transicionar colores.
+.itree-theme-fading,
+.itree-theme-fading * {
+  transition:
+    background-color 0.5s ease,
+    background 0.5s ease,
+    color 0.5s ease,
+    border-color 0.5s ease,
+    fill 0.5s ease,
+    stroke 0.5s ease !important;
+}
+
+.itree-theme-light {
+  // ── Superficie raíz y escenario ─────────────────────────────────
+  .itree-fs {
+    color: #3c4652;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(70, 82, 98, 0.10) 1px, transparent 0) 0 0 / 26px 26px,
+      linear-gradient(160deg, #f2f4f7 0%, #eceef2 55%, #e9ecf1 100%);
+  }
+
+  // ── Barra superior ──────────────────────────────────────────────
+  .itree-fs__bar {
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid #e1e5ea;
+  }
+
+  .itree-fs__brand-title { color: #8a6d1f; }
+
+  .itree-fs__count {
+    color: #5e6875;
+    background: #f1f3f6;
+    border-color: #dbe0e6;
+  }
+
+  .itree-fs__close,
+  .itree-fs__toggle,
+  .itree-fs__navbtn,
+  .itree-views__btn,
+  .itree-fs__gens-btn,
+  .itree-fs__fan-gens {
+    color: #4a5563;
+    background: #f4f6f9;
+    border-color: #d9dee5;
+
+    &:hover,
+    &:focus-visible {
+      color: #8a6d1f;
+      border-color: rgba(184, 134, 11, 0.55);
+    }
+  }
+
+  .itree-fs__root { color: #2f3844; }
+
+  .itree-fs__gens-btn strong { color: #8a6d1f; }
+
+  // Desplegables de la barra (vistas y generaciones)
+  .itree-views__pop,
+  .itree-fs__gens-pop {
+    color: #3c4652;
+    background: #fff;
+    border-color: #e0e4ea;
+    box-shadow: 0 16px 40px rgba(30, 40, 55, 0.18);
+  }
+
+  .itree-views__item {
+    color: #3c4652;
+
+    &:hover,
+    &:focus-visible {
+      background: #f1f3f6;
+      color: #8a6d1f;
+    }
+
+    &--on {
+      color: #201603;
+    }
+  }
+
+  .itree-fs__gens-title { color: #4a5563; }
+  .itree-fs__gens-marks { color: #7d8894; }
+  .itree-fs__check { color: #3c4652; }
+
+  // Búsqueda
+  .itree-fs__search-input {
+    color: #2f3844;
+    background: #fff;
+    border-color: #d9dee5;
+
+    &::placeholder { color: #98a3af; }
+
+    &:focus {
+      border-color: rgba(184, 134, 11, 0.55);
+      background: #fff;
+    }
+  }
+
+  .itree-fs__search-results {
+    background: #fff;
+    border-color: #e0e4ea;
+    box-shadow: 0 18px 40px rgba(30, 40, 55, 0.18);
+  }
+
+  .itree-sr {
+    &:hover,
+    &.itree-sr--active { background: #f1f3f6; }
+
+    &__name { color: #2f3844; }
+    &__life,
+    &__ctx { color: #6a7480; }
+    &__empty,
+    &__more { color: #6a7480; }
+  }
+
+  // Panel de opciones desplegado bajo el engranaje
+  .itree-fs__controls {
+    color: #3c4652;
+    background: #fff;
+    border-color: #e0e4ea;
+
+    .itree-fs__field span,
+    .itree-fs__check { color: #4a5563; }
+
+    select,
+    .itree-fs__btn {
+      color: #3c4652;
+      background: #f4f6f9;
+      border-color: #d9dee5;
+    }
+  }
+
+  // ── Botonera de zoom y minimapa ─────────────────────────────────
+  .itree-fs__zoom {
+    background: rgba(255, 255, 255, 0.92);
+    border-color: #d9dee5;
+    box-shadow: 0 6px 18px rgba(30, 40, 55, 0.12);
+
+    button {
+      color: #4a5563;
+
+      &:hover,
+      &:focus-visible {
+        color: #8a6d1f;
+        background: #f1f3f6;
+      }
+
+      + button::before { background: #e2e6eb; }
+    }
+  }
+
+  // Tooltips y píldora de ascendencia en claro.
+  .itree-fs [data-tip]::after {
+    color: #2f3844;
+    background: #fff;
+    border-color: #dfe4ea;
+    box-shadow: 0 8px 20px rgba(30, 40, 55, 0.16);
+  }
+
+  .itree-card-morepill__bg {
+    fill: #f5f7fa;
+    stroke: #b9c3cf;
+  }
+
+  .itree-minimap {
+    background: rgba(255, 255, 255, 0.85);
+    border-color: #d9dee5;
+  }
+
+  // ── Panel lateral de detalles ───────────────────────────────────
+  .itree-panel,
+  .itree-panel__open {
+    color: #3c4652;
+    background: #fbfcfd;
+    border-color: #e1e5ea;
+  }
+
+  .itree-panel__name { color: #232d38; }
+  .itree-panel__sub,
+  .itree-panel__life { color: #6a7480; }
+
+  .itree-panel__action {
+    color: #4a5563;
+    background: #f4f6f9;
+    border-color: #d9dee5;
+
+    &:hover { color: #8a6d1f; }
+  }
+
+  .itree-sec__title { color: #8a6d1f; }
+
+  .itree-tl__date { color: #8a6d1f; }
+  .itree-tl__label,
+  .itree-fact__label { color: #2f3844; }
+  .itree-tl__place,
+  .itree-fact__place,
+  .itree-fact__value { color: #6a7480; }
+
+  .itree-rel-group__label { color: #8a6d1f; }
+  .itree-rel__name { color: #2f3844; }
+  .itree-rel__life { color: #6a7480; }
+
+  .itree-menurow,
+  .itree-panel__rel-list button {
+    color: #2f3844;
+
+    &:hover { background: #f1f3f6; }
+  }
+
+  .itree-panel__restricted { color: #6a7480; }
+
+  // ── Popups de formularios, menús y toasts (overlays de <body>) ──
+  .itree-form-popup {
+    background: rgba(40, 48, 60, 0.35);
+
+    &__dialog {
+      color: #333e4a;
+      background: #fff;
+      border-color: rgba(184, 134, 11, 0.35);
+      box-shadow: 0 24px 60px rgba(30, 40, 55, 0.25);
+    }
+
+    &__title { color: #8a6d1f; }
+  }
+
+  .itree-form__label,
+  .itree-form__legend,
+  .itree-form__notice { color: #4a5563; }
+
+  .itree-form__btn {
+    color: #3c4652;
+    background: #f4f6f9;
+    border-color: #d9dee5;
+  }
+
+  // El botón primario conserva su dorado también en claro.
+  .itree-form__btn--primary {
+    color: #201603;
+    background: linear-gradient(180deg, #e8b962 0%, #d9a441 100%);
+    border-color: transparent;
+  }
+
+  .itree-form__input {
+    color: #2f3844;
+    background: #fff;
+    border-color: #d9dee5;
+
+    &::placeholder { color: #98a3af; }
+  }
+
+  .itree-tabs__bar { background: #fff; }
+
+  .itree-tabs__tab {
+    color: #5c6672;
+
+    &[aria-selected='true'],
+    &.is-active { color: #8a6d1f; }
+  }
+
+  .itree-menu,
+  .itree-pkids {
+    color: #333e4a;
+    background: #fff;
+    border-color: #e0e4ea;
+    box-shadow: 0 18px 44px rgba(30, 40, 55, 0.2);
+  }
+
+  .itree-pkids__item {
+    color: #333e4a;
+
+    &:hover,
+    &:focus-visible { background: #f1f3f6; }
+  }
+
+  .itree-toast,
+  .itree-toasts__item {
+    color: #333e4a;
+    background: #fff;
+    border-color: #e0e4ea;
+  }
+
+  // Parentesco (popup claro)
+  .itree-kin__phrase { color: #333e4a; }
+
+  .itree-kin__card {
+    color: #333e4a;
+    background: #f7f9fb;
+    border-color: #dfe4ea;
+  }
+
+  .itree-kin__link { color: #8a94a0; }
+
+  // Onboarding / tutorial
+  .itree-onboard {
+    color: #333e4a;
+    background: #fff;
+    border-color: #e0e4ea;
+  }
+
+  // ── Lienzo (SVG) ────────────────────────────────────────────────
+  // Las tarjetas ya son claras; solo se asientan las líneas y textos
+  // auxiliares sobre el fondo claro.
+  .itree-edge { stroke: #9aa6b4; }
+  .itree-edge--spouse { stroke: #94a0ae; }
+  .itree-fs__svg .itree-dates { fill: #66707c; }
+
+  .itree-toggle__bg,
+  .itree-parrow__bg { fill: #fff; }
 }

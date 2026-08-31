@@ -700,6 +700,33 @@ export default function createOperations({
       openCreateForm(plan, linkPlan, ctx);
     },
 
+    /**
+     * Marca la unión como divorciada añadiendo un hecho DIV a la familia
+     * (estado de pareja, paridad MyHeritage). La línea pasa a discontinua y
+     * la insignia a tachada en el siguiente refresco.
+     */
+    async markDivorce(anchors, famId, coupleLabel) {
+      const title = coupleLabel ? `${t('markDivorce')} — ${coupleLabel}` : t('markDivorce');
+      const resolved = await loadFamilyContext(title, anchors, famId);
+      if (!resolved) {
+        return;
+      }
+      const { family } = resolved;
+      if (!family || !family.newFactUrl) {
+        showMessage(title, t('notEditable'));
+        return;
+      }
+      popup.close();
+      editService.submit({
+        label: title,
+        url: family.newFactUrl,
+        fields: newFactFields('DIV', '', []),
+        expect: 'redirect',
+        // El estado viaja en families[].marriage: hace falta recarga completa.
+        topology: true,
+      });
+    },
+
     /** Fill a phantom spouse: anchorXref is the family's existing parent. */
     async completePhantom(anchorXref, famId) {
       const title = t('completeSpouse');
