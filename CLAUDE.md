@@ -21,12 +21,13 @@ Verificado 2026-08-20 tras la migración:
 
 ```bash
 npm run build      # lint + webpack + copia PHP/views/JS/CSS al sitio servido
-npm run dev        # igual, en watch
+npm run dev        # igual, en watch (source map en .map aparte, no inline)
+npm run release    # build:dist limpio + force-push a la rama `dist` (instalación 1-comando)
 ```
 
 - Solo cambios de **JS/CSS** (`src/js`, `src/scss`) → basta recompilar y recargar.
 - Cambios de **PHP** (`*.php`, `resources/views/*.phtml`) → también se copian en el build.
-- `resources/css` y `resources/js` del repo son salida compilada; **no editar a mano**.
+- La salida compilada no existe en el repo fuente: webpack escribe `css/`/`js/` directamente en el `modules_v4` servido (o en `dist/`). Si aparecen `resources/js|css` locales, son restos — borrarlos.
 
 ### El lint corre antes del webpack y rompe el build
 
@@ -63,6 +64,13 @@ El módulo debe verse y funcionar igual con **cualquier tema** de webtrees activ
 - **Seguridad**: `limit = min(pedido, maxNodesForUser(rol))` siempre en servidor; nunca se expone GEDCOM crudo.
 - **Sesión PHP**: los endpoints read-only (`Graph`, `Individual`, `Search`) llaman `Session::save()` tras los checks para liberar el write-lock — sin esto, el prefetch en background serializa y bloquea las peticiones interactivas. NO liberarlo en `Modal`/`EditContext` (los formularios pueden escribir el token CSRF en sesión).
 - **Cachés**: grafo y detalle se cachean en fichero por clave que incluye versión, árbol, acceso y `treeChangeStamp` (cualquier edición las retira). En cliente, `GRAPH_CACHE` (FIFO 24) + prefetch cancelable de los nodos visibles.
+
+## Traducciones (lo no evidente; flujo completo en README)
+
+- Fuente única por idioma: `resources/lang/xx.po` (gettext, inglés = msgid). `customTranslations()` lo carga con `Fisharebest\Localization\Translation`; se relee en cada request → **cambiar textos no requiere build**, solo `npm run i18n:deploy` (copia `resources/lang/` al sitio servido sin webpack).
+- Los textos del JS (`t('clave')`) se resuelven vía `resources/lang/js-labels.json` (clave→inglés, empaquetado como fallback) + JSON `#itree-l10n` que inyecta `headContent()`. `jsLabels()` consulta el diccionario del `.po` **en crudo, nunca con `I18N::translate()`**: los placeholders estilo JS (`%1 of %2`) romperían su `sprintf`.
+- **Nunca traducir en el `.po` msgids que ya traduce el core** (`close`, `save`, `Family tree`…): `customTranslations` se fusiona sobre el catálogo global y los sobreescribiría en todo el sitio. `npm run i18n:check` los lista como "untranslated" — es lo esperado.
+- Tras editar código con strings nuevos: `npm run i18n` regenera el `.pot`. El parser de `.po` de webtrees exige UTF-8 **sin BOM** y una línea en blanco entre entradas; un `msgstr` vacío cae al inglés.
 
 ## Modelo de datos del render (para editar el aspecto)
 

@@ -11,10 +11,6 @@ vendor/
 # Build
 dist/
 
-# Local fixture verification
-dev/*.png
-dev/chrome-profile*/
-
 # Misc
 .DS_Store
 

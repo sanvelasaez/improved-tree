@@ -1,4 +1,4 @@
-import t, { isSpanish } from '../i18n';
+import t from '../i18n';
 
 /**
  * Date input with live GEDCOM validation and a mini calendar popover. Same
@@ -11,11 +11,39 @@ import t, { isSpanish } from '../i18n';
 
 const GEDCOM_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
-const MONTH_NAMES_EN = ['January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'];
+// Month names and weekday initials come from the page locale via Intl, so
+// they never need translating by hand. Intl lowercases Spanish months
+// ('enero'); the calendar shows them capitalised.
+function localeFormatter(options) {
+  const lang = document.documentElement.getAttribute('lang') || 'en';
+  try {
+    return new Intl.DateTimeFormat(lang, options);
+  } catch (err) {
+    return new Intl.DateTimeFormat('en', options);
+  }
+}
 
-const MONTH_NAMES_ES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
-  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+let monthNamesCache = null;
+function monthNames() {
+  if (monthNamesCache === null) {
+    const fmt = localeFormatter({ month: 'long' });
+    monthNamesCache = Array.from({ length: 12 }, (_, m) => {
+      const name = fmt.format(new Date(2000, m, 1));
+      return name.charAt(0).toUpperCase() + name.slice(1);
+    });
+  }
+  return monthNamesCache;
+}
+
+let weekdayCache = null;
+function weekdayInitials() {
+  if (weekdayCache === null) {
+    const fmt = localeFormatter({ weekday: 'narrow' });
+    // 3 Jan 2000 was a Monday (the grid is Monday-first).
+    weekdayCache = Array.from({ length: 7 }, (_, i) => fmt.format(new Date(2000, 0, 3 + i)));
+  }
+  return weekdayCache;
+}
 
 const CAL_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"'
   + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
@@ -112,6 +140,17 @@ function applyNaturalPrefixes(str) {
       return s.replace(re, gedcom);
     }
   }
+  // Qualifiers from the translation catalogue: whatever words the page
+  // language's .po uses for about/before/after are accepted on input too.
+  const localized = [[t('kwAbout'), 'ABT '], [t('kwBefore'), 'BEF '], [t('kwAfter'), 'AFT ']];
+  const lower = s.toLowerCase();
+  for (let i = 0; i < localized.length; i += 1) {
+    const [word, gedcom] = localized[i];
+    const prefix = `${word.toLowerCase()} `;
+    if (word && lower.startsWith(prefix)) {
+      return gedcom + s.slice(prefix.length);
+    }
+  }
   return s;
 }
 
@@ -188,15 +227,13 @@ export function gedcomToSlash(str) {
 
 // Forma amable de un GEDCOM con calificador simple: 'ABT 1900' → «hacia 1900»
 // (o "about 1900"). Devuelve null cuando no hay equivalente amable.
-export function gedcomToFriendly(str, spanish) {
+export function gedcomToFriendly(str) {
   const norm = normalizeGedcomDate(str);
   const m = norm.match(/^(ABT|BEF|AFT) (.+)$/);
   if (!m || !isSimple(m[2])) {
     return null;
   }
-  const words = spanish
-    ? { ABT: 'hacia', BEF: 'antes de', AFT: 'después de' }
-    : { ABT: 'about', BEF: 'before', AFT: 'after' };
+  const words = { ABT: t('kwAbout'), BEF: t('kwBefore'), AFT: t('kwAfter') };
   const rest = gedcomToSlash(m[2]);
   return `${words[m[1]]} ${rest === null ? m[2] : rest}`;
 }
@@ -257,7 +294,7 @@ export function dateField(labelText, opts = {}) {
   }
   if (opts.value) {
     const slash = gedcomToSlash(opts.value);
-    const friendly = slash === null ? gedcomToFriendly(opts.value, isSpanish()) : null;
+    const friendly = slash === null ? gedcomToFriendly(opts.value) : null;
     if (slash !== null) {
       input.value = slash;
     } else {
@@ -299,7 +336,7 @@ export function dateField(labelText, opts = {}) {
     if (shown === null) {
       // Calificadores en forma amable («hacia 1900»), GEDCOM solo como
       // último recurso (rangos BET/FROM).
-      shown = gedcomToFriendly(input.value, isSpanish());
+      shown = gedcomToFriendly(input.value);
     }
     if (shown === null) {
       shown = normalizeGedcomDate(input.value);
@@ -367,7 +404,7 @@ export function dateField(labelText, opts = {}) {
     };
     head.appendChild(nav('«', -12, 'prevYear'));
     head.appendChild(nav('‹', -1, 'prevMonth'));
-    const names = isSpanish() ? MONTH_NAMES_ES : MONTH_NAMES_EN;
+    const names = monthNames();
     // Accessible name must include the visible month/year (WCAG 2.5.3):
     // a plain 'pick month and year' label would hide where the calendar is.
     const titleAria = () => `${names[view.month]} ${view.year} — ${t('pickMonthYear')}`;
@@ -480,9 +517,7 @@ export function dateField(labelText, opts = {}) {
     }
 
     const grid = el('div', 'itree-dpick__grid');
-    const dows = isSpanish()
-      ? ['L', 'M', 'X', 'J', 'V', 'S', 'D']
-      : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+    const dows = weekdayInitials();
     dows.forEach((dow) => grid.appendChild(el('span', 'itree-dpick__dow', dow)));
     const offset = firstWeekday(view.year, view.month);
     for (let i = 0; i < offset; i += 1) {

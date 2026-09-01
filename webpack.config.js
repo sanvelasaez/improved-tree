@@ -1,3 +1,4 @@
+const fs = require('fs');
 const path = require('path');
 const CopyPlugin = require('copy-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
@@ -10,7 +11,6 @@ const MODULES_DIR = process.env.WEBTREES_MODULES_DIR
 
 const DEV_OUTPUT  = path.join(MODULES_DIR, 'improved-tree', 'resources');
 const PROD_OUTPUT = path.resolve(__dirname, 'dist/resources');
-const LOCAL_OUTPUT = path.resolve(__dirname, 'resources');
 
 const DEV_MODULE = path.join(MODULES_DIR, 'improved-tree');
 
@@ -30,9 +30,8 @@ module.exports = (env = {}) => {
       { from: 'ImprovedTreeModule.php',    to: path.resolve(__dirname, 'dist/ImprovedTreeModule.php') },
       { from: 'GraphBuilder.php',          to: path.resolve(__dirname, 'dist/GraphBuilder.php') },
       { from: 'resources/views',           to: path.resolve(__dirname, 'dist/resources/views') },
+      { from: 'resources/lang',            to: path.resolve(__dirname, 'dist/resources/lang') },
     );
-  } else if (target === 'local') {
-    outputPath = LOCAL_OUTPUT;
   } else {
     // Development: sync to local webtrees installation
     copyPatterns.push(
@@ -40,6 +39,7 @@ module.exports = (env = {}) => {
       { from: 'ImprovedTreeModule.php',    to: `${DEV_MODULE}/ImprovedTreeModule.php`, force: true },
       { from: 'GraphBuilder.php',          to: `${DEV_MODULE}/GraphBuilder.php`, force: true },
       { from: 'resources/views',           to: `${DEV_MODULE}/resources/views`, force: true },
+      { from: 'resources/lang',            to: `${DEV_MODULE}/resources/lang`, force: true },
     );
   }
 
@@ -48,7 +48,10 @@ module.exports = (env = {}) => {
     entry: {
       'improved-tree': './src/js/improved-tree.js',
     },
-    devtool: isProd ? false : 'inline-source-map',
+    // source-map (fichero .map aparte) y no inline: el .js servido queda en un
+    // tamaño razonable incluso en watch, y el navegador solo baja el .map al
+    // abrir DevTools. En producción, sin mapas.
+    devtool: isProd ? false : 'source-map',
     output: {
       filename: 'js/[name].js',
       path: outputPath,
@@ -65,6 +68,20 @@ module.exports = (env = {}) => {
       new MiniCssExtractPlugin({
         filename: 'css/[name].css',
       }),
+      // Producción no emite source maps, pero un `npm run dev` previo pudo
+      // dejar uno en el destino (clean:false a propósito: la salida convive
+      // con views/lang copiados). Sin esto quedaría un .map huérfano servido.
+      ...(isProd
+        ? [{
+          apply: (compiler) => {
+            compiler.hooks.afterEmit.tap('RemoveStaleSourceMaps', () => {
+              const out = compiler.options.output.path;
+              fs.rmSync(path.join(out, 'js', 'improved-tree.js.map'), { force: true });
+              fs.rmSync(path.join(out, 'css', 'improved-tree.css.map'), { force: true });
+            });
+          },
+        }]
+        : []),
     ],
     module: {
       rules: [

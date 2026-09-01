@@ -303,34 +303,19 @@ function sexKey(sex) {
   return 'U';
 }
 
-function panelLabels(isEs) {
-  if (isEs) {
-    return {
-      record: 'Abrir ficha completa',
-      share: 'Compartir enlace',
-      restricted: 'Información restringida por privacidad.',
-      error: 'No se pudo cargar la información.',
-      gallery: 'Galería',
-      viewPhoto: 'Ampliar foto',
-      timeline: 'Línea de tiempo',
-      moreInfo: 'Más información',
-      family: 'Familia directa',
-      edit: 'Editar',
-      add: 'Añadir',
-    };
-  }
+function panelLabels() {
   return {
-    record: 'Open full record',
-    share: 'Share link',
-    restricted: 'Information restricted for privacy.',
-    error: 'Could not load information.',
-    gallery: 'Gallery',
-    viewPhoto: 'Enlarge photo',
-    timeline: 'Timeline',
-    moreInfo: 'More information',
-    family: 'Direct family',
-    edit: 'Edit',
-    add: 'Add',
+    record: t('panelRecord'),
+    share: t('panelShare'),
+    restricted: t('panelRestricted'),
+    error: t('panelError'),
+    gallery: t('panelGallery'),
+    viewPhoto: t('panelViewPhoto'),
+    timeline: t('panelTimeline'),
+    moreInfo: t('panelMoreInfo'),
+    family: t('panelFamily'),
+    edit: t('edit'),
+    add: t('add'),
   };
 }
 
@@ -552,8 +537,8 @@ function buildKinshipSvg(data) {
   });
 }
 
-function renderPanelDetail(detail, isEs, opts = {}) {
-  const labels = panelLabels(isEs);
+function renderPanelDetail(detail, opts = {}) {
+  const labels = panelLabels();
   const name = escapeHtml(detail.name || '?');
   const media = detail.media || [];
   let avatar;
@@ -811,7 +796,6 @@ function mountShell(shellEl, options = {}) {
   const detailUrl = shellEl.dataset.detailUrl || '';
   const rootXref = shellEl.dataset.rootXref || '';
   const relationshipUrl = shellEl.dataset.relationshipUrl || '';
-  const isEs = (document.documentElement.getAttribute('lang') || '').toLowerCase().startsWith('es');
 
   // Navigation state: which person is the current root, whether the user has
   // explicitly collapsed the panel (we then stop auto-opening it), and the
@@ -1285,7 +1269,7 @@ function mountShell(shellEl, options = {}) {
       currentMedia = cached.media || [];
       currentDetail = cached;
       panelStale = false;
-      panelBody.innerHTML = renderPanelDetail(cached, isEs, panelOpts(cached));
+      panelBody.innerHTML = renderPanelDetail(cached, panelOpts(cached));
       addFanRecenter();
       return;
     }
@@ -1323,7 +1307,7 @@ function mountShell(shellEl, options = {}) {
           currentMedia = detail.media || [];
           currentDetail = detail;
           panelStale = false;
-          panelBody.innerHTML = renderPanelDetail(detail, isEs, panelOpts(detail));
+          panelBody.innerHTML = renderPanelDetail(detail, panelOpts(detail));
           addFanRecenter();
         }
       })
@@ -1333,7 +1317,7 @@ function mountShell(shellEl, options = {}) {
         }
         // Mensaje + botón de reintento: un párrafo suelto era un callejón
         // sin salida para quien no asocia el fallo con volver a tocar.
-        panelBody.innerHTML = `<p class="itree-panel__restricted">${escapeHtml(panelLabels(isEs).error)}</p>`
+        panelBody.innerHTML = `<p class="itree-panel__restricted">${escapeHtml(panelLabels().error)}</p>`
           + `<button type="button" class="itree-panel__retry" data-itree-detail-retry>${escapeHtml(t('retry'))}</button>`;
         const retryBtn = panelBody.querySelector('[data-itree-detail-retry]');
         if (retryBtn) {
@@ -2065,7 +2049,7 @@ function mountShell(shellEl, options = {}) {
       ta.select();
       document.execCommand('copy');
       document.body.removeChild(ta);
-      showToast(isEs ? '¡Enlace copiado!' : 'Link copied!');
+      showToast(t('linkCopied'));
     } catch (err) {
       // Clipboard unavailable; nothing else we can do.
     }
@@ -2079,7 +2063,7 @@ function mountShell(shellEl, options = {}) {
     const url = new URL(treeUrl, window.location.origin);
     url.searchParams.set('xref', xref);
     const link = url.toString();
-    const ok = () => showToast(isEs ? '¡Enlace copiado!' : 'Link copied!');
+    const ok = () => showToast(t('linkCopied'));
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(link).then(ok).catch(() => fallbackCopy(link));
     } else {
@@ -2644,7 +2628,7 @@ function mountShell(shellEl, options = {}) {
     const items = Array.isArray(payload) ? payload : (payload && payload.results) || [];
     const hasMore = !Array.isArray(payload) && !!(payload && payload.hasMore);
     if (!items.length) {
-      const none = isEs ? 'Sin resultados' : 'No results';
+      const none = t('noResults');
       searchResults.innerHTML = `<div class="itree-sr__empty">${escapeHtml(none)}</div>`;
       searchResults.hidden = false;
       return;
@@ -3951,15 +3935,14 @@ const modalHtmlCache = new Map();
  * It mimics the overlay chrome and offers a cancel button.
  */
 function buildSkeleton(onCancel) {
-  const isEs = (document.documentElement.getAttribute('lang') || '').toLowerCase().startsWith('es');
-  const label = isEs ? 'Cargando árbol…' : 'Loading tree…';
+  const label = t('loadingTree');
 
   const el = document.createElement('div');
   el.className = 'itree-fs itree-fs--skeleton';
   el.setAttribute('aria-busy', 'true');
   el.innerHTML = ''
     + '<header class="itree-fs__bar">'
-    + `<button type="button" class="itree-fs__close" data-itree-skeleton-close aria-label="${isEs ? 'cerrar' : 'close'}">`
+    + `<button type="button" class="itree-fs__close" data-itree-skeleton-close aria-label="${escapeHtml(t('close'))}">`
     + '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>'
     + '</button>'
     + '<div class="itree-fs__id">'
@@ -4203,11 +4186,8 @@ function injectOpenTreeButton() {
     return;
   }
 
-  const isEs = (document.documentElement.getAttribute('lang') || '').toLowerCase().startsWith('es');
-  const title = isEs ? 'Abrir árbol genealógico' : 'Open family tree';
-  const lead = isEs
-    ? 'A pantalla completa: desplázate, amplía y salta entre familiares.'
-    : 'Full screen: pan, zoom and jump between relatives.';
+  const title = escapeHtml(t('openFamilyTree'));
+  const lead = escapeHtml(t('ctaLead'));
 
   const link = document.createElement('a');
   link.className = 'itree-open';

@@ -1,13 +1,14 @@
 {
   "private": true,
   "scripts": {
-    "lint": "eslint src/js/",
+    "lint": "eslint src/js/ scripts/",
+    "i18n": "node scripts/i18n-extract.js",
+    "i18n:check": "node scripts/i18n-extract.js --check",
+    "i18n:deploy": "node scripts/i18n-deploy.js",
     "dev": "webpack --env target=webtrees --watch",
-    "dev:fixture": "webpack --watch --env target=local",
-    "build:fixture": "webpack --env target=local",
-    "serve:fixture": "node dev/server.mjs",
     "build": "npm run lint && webpack --env target=webtrees --node-env production",
-    "build:dist": "npm run lint && webpack --env target=dist --node-env production"
+    "build:dist": "npm run lint && webpack --env target=dist --node-env production",
+    "release": "node scripts/release.js"
   },
   "devDependencies": {
     "@babel/core": "^7.21.0",
