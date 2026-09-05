@@ -1,0 +1,9 @@
+# LF en el worktree aunque core.autocrlf=true: eslint (airbnb, linebreak-style)
+# rompe el build con CRLF, y sh rechaza install.sh ("set: -e\r: invalid option").
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary

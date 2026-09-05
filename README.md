@@ -1,41 +1,44 @@
 # Improved Tree
 
-Módulo custom para webtrees 2.2.x: visualización interactiva de árbol genealógico (ancestros + descendientes) como tab en la ficha de individuo y como chart independiente, con panel de administración.
+Módulo custom para webtrees 2.2.x: visualización interactiva de árbol genealógico (ancestros + descendientes) como chart independiente, con acceso directo desde la ficha de individuo, bloque de portada y panel de administración.
 
 ## Requisitos
 
 - webtrees 2.2.x
-- Node.js 18+ (solo para desarrollo/build; el módulo instalado no necesita Node)
+- Node.js 20.19+ (solo para desarrollo/build; el módulo instalado no necesita Node)
 
 ## Instalación con un comando
 
-Desde la **raíz de la instalación de webtrees** — descarga el módulo ya compilado (~550 KB), sin git, sin Node y sin build:
+Desde la **raíz de la instalación de webtrees** — descarga el módulo ya compilado (~130 KB), sin git, sin Node y sin build:
+
+### Linux / macOS
 
 ```bash
-# Linux / macOS
 curl -fsSL https://raw.githubusercontent.com/sanvelasaez/improved-tree/master/install.sh | sh
 ```
 
+### Windows PowerShell
+
 ```powershell
-# Windows PowerShell
 iwr -useb https://raw.githubusercontent.com/sanvelasaez/improved-tree/master/install.ps1 | iex
 ```
 
+### Sin instalador (un solo comando, sin comprobaciones; al actualizar no borra ficheros antiguos)
+
 ```bash
-# Con wget (servidores sin curl): descarga el comprimido y lo extrae en modules_v4
-mkdir -p modules_v4/improved-tree && wget -qO- https://github.com/sanvelasaez/improved-tree/archive/refs/heads/dist.tar.gz | tar -xz --strip-components=1 -C modules_v4/improved-tree
+wget -qO- https://github.com/sanvelasaez/improved-tree/releases/latest/download/improved-tree.tar.gz | tar -xz -C modules_v4
 ```
 
-Si lo ejecutas desde otro directorio, pasa la ruta de webtrees como argumento: `… | sh -s -- /var/www/webtrees`. Para **actualizar**, ejecuta el mismo comando otra vez.
+Si lo ejecutas desde otro directorio, pasa la ruta de webtrees como argumento: `… | sh -s -- /var/www/webtrees` (en PowerShell: `& ([scriptblock]::Create((iwr -useb …/install.ps1))) 'C:\ruta\a\webtrees'`). Un segundo argumento fija la versión (`… 1.7.2`). Para **actualizar**, ejecuta el mismo comando otra vez: sustituye la carpeta del módulo; las preferencias viven en la base de datos.
 
-**Sin terminal** (hosting compartido con FTP/cPanel): descarga el zip con el módulo ya compilado — [improved-tree dist.zip](https://github.com/sanvelasaez/improved-tree/archive/refs/heads/dist.zip) — descomprime, renombra la carpeta `improved-tree-dist` a `improved-tree` y súbela a `modules_v4/`.
+**Sin terminal** (hosting compartido con FTP/cPanel): descarga [improved-tree.zip](https://github.com/sanvelasaez/improved-tree/releases/latest/download/improved-tree.zip) de la última release, descomprímelo y sube la carpeta `improved-tree` a `modules_v4/`.
 
 Después, en webtrees:
 
-1. Control Panel → Modules → All Modules → activar **Improved Tree** para el tab de individuos y para el menú de charts.
+1. Control Panel → Modules → All Modules → activar **Improved Tree** (chart, menú y botón en la ficha de individuo).
 2. Opcional: en Control Panel → Modules → Improved Tree, ajustar profundidades por defecto, qué mostrar (cónyuges, hermanos, fotos, fechas) y los límites máximos de nodos por rol.
 
-El compilado vive en la rama [`dist`](https://github.com/sanvelasaez/improved-tree/tree/dist); para publicar una versión nueva (mantenedor): sube `CUSTOM_VERSION` en `ImprovedTreeModule.php` — la única versión del proyecto (panel de webtrees + claves de caché) — y ejecuta `npm run release` (build limpio + force-push de `dist/`).
+El compilado **no está en git**: lo genera GitHub Actions (`.github/workflows/release.yml`) y lo adjunta como assets (`improved-tree.tar.gz` / `.zip`) a cada [release](https://github.com/sanvelasaez/improved-tree/releases); los instaladores descargan `releases/latest` (o la versión indicada como segundo argumento). Para publicar una versión (mantenedor): sube `CUSTOM_VERSION` en `ImprovedTreeModule.php` — la única versión del proyecto (panel de webtrees + claves de caché) —, haz commit y ejecuta `npm run release`: comprueba que `master` está limpio y al día, pasa `build:dist` como prevuelo, crea el tag `vX.Y.Z` y lo empuja; CI rechaza el tag si no coincide con `CUSTOM_VERSION`.
 
 ## Desarrollo (proyecto compilable, estilo `kripton-webtrees-theme`)
 
@@ -44,10 +47,11 @@ Este repo es la fuente editable. `modules_v4/improved-tree` es la salida compila
 ```bash
 npm install
 
-# Watch: compila SCSS/JS y copia PHP+views a ../webtrees/modules_v4/improved-tree/
+# Watch: compila SCSS/JS y copia PHP+views+lang a $WEBTREES_MODULES_DIR/improved-tree/
+# (por defecto el modules_v4 del sitio en WSL; ver webpack.config.js)
 npm run dev
 
-# Build para webtrees: lint + compila/copia a ../webtrees/modules_v4/improved-tree/
+# Build para webtrees: lint + compila/copia a $WEBTREES_MODULES_DIR/improved-tree/
 npm run build
 
 # Build de paquete: lint + compila a dist/ (con los .php+views copiados)
@@ -61,15 +65,18 @@ improved-tree/
 ├── module.php                  # entry point (require de las clases)
 ├── ImprovedTreeModule.php      # interfaces webtrees, rutas, preferencias
 ├── GraphBuilder.php            # construcción del grafo (BFS)
-├── NodePresenter.php           # filtrado de privacidad
-├── resources/views/            # tab.phtml, page.phtml, admin.phtml
+├── resources/views/            # page.phtml, admin.phtml, block.phtml, _tree-shell.phtml
+├── resources/lang/             # es.po, improved-tree.pot, js-labels.json
 ├── src/
 │   ├── js/                     # improved-tree.js (entry), TreeRenderer.js
 │   └── scss/                   # improved-tree.scss
+├── scripts/                    # i18n-extract.js, i18n-deploy.js, release.js
+├── install.sh / install.ps1    # instaladores (descargan la última release)
+├── .github/workflows/          # release.yml: build + GitHub Release en cada tag v*
 └── webpack.config.js
 ```
 
-La salida compilada (`css/`, `js/`) no vive en este repo: el build escribe directamente en `modules_v4/improved-tree/resources/`, y el paquete distribuible se genera con `build:dist` en `dist/`.
+La salida compilada (`css/`, `js/`) no vive en este repo: el build escribe directamente en `modules_v4/improved-tree/resources/`, y el paquete distribuible se genera con `build:dist` en `dist/` (en CI, para cada release).
 
 ## Traducciones
 

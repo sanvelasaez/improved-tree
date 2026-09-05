@@ -45,7 +45,8 @@
       "WebFetch(domain:www.myheritage.com)",
       "WebFetch(domain:blog.myheritage.com)",
       "WebFetch(domain:thefhguide.com)",
-      "WebFetch(domain:education.myheritage.com)"
+      "WebFetch(domain:education.myheritage.com)",
+      "Bash(git ls-remote *)"
     ]
   },
   "enabledMcpjsonServers": [

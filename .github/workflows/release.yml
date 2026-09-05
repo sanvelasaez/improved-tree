@@ -1,0 +1,74 @@
+# Compila el módulo y publica el paquete instalable como asset de GitHub Release.
+#
+# - push a master / manual: build de comprobación (lint + webpack) y artefacto.
+# - tag vX.Y.Z (lo crea `npm run release`): build + Release con
+#   improved-tree.tar.gz e improved-tree.zip, de donde descargan install.sh e
+#   install.ps1 (releases/latest/download/...). El compilado nunca entra en git.
+name: Build & release
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Comprobar que el tag coincide con CUSTOM_VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          code="$(sed -n "s/.*CUSTOM_VERSION = '\([^']*\)'.*/\1/p" ImprovedTreeModule.php)"
+          if [ "$tag" != "$code" ]; then
+            echo "::error::El tag v$tag no coincide con CUSTOM_VERSION = '$code' en ImprovedTreeModule.php"
+            exit 1
+          fi
+
+      - run: npm run build:dist
+
+      # Los dos paquetes llevan la carpeta raíz improved-tree/: el zip se puede
+      # descomprimir y subir por FTP tal cual; los instaladores hacen strip.
+      - name: Empaquetar
+        run: |
+          rm -rf pkg && mkdir pkg
+          cp -r dist pkg/improved-tree
+          tar -czf improved-tree.tar.gz -C pkg improved-tree
+          (cd pkg && zip -qr ../improved-tree.zip improved-tree)
+          ls -la improved-tree.tar.gz improved-tree.zip
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: improved-tree
+          path: |
+            improved-tree.tar.gz
+            improved-tree.zip
+
+      # Se crea como borrador, se suben los assets y solo entonces se publica:
+      # `releases/latest` nunca apunta a una release sin paquete. Idempotente,
+      # así que "Re-run job" tras un fallo de red termina el trabajo.
+      - name: Publicar GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          flags=""
+          case "$tag" in *-*) flags="--prerelease";; esac
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --draft --title "Improved Tree ${tag#v}" --generate-notes $flags
+          fi
+          gh release upload "$tag" improved-tree.tar.gz improved-tree.zip --clobber
+          gh release edit "$tag" --draft=false
